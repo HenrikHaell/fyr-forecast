@@ -14,8 +14,9 @@ Output: OUTDIR/<run id>/c_<lat>_<lon>.fyrf.z (cells), OUTDIR/<run id>/o_<lat>_<l
 their south-west corner, multiples of 5), OUTDIR/<run id>/r_<lat>_<lon>.fyrf.z (routing tiles, see below) and
 OUTDIR/index.json (written last: run id, model runs, units).
 
-Routing tiles (ADR-116): 20 degrees at 1 degree, every third hour: wind and current (IFS), the sea (WAM) and the
-second model's wind (GFS). What a search for a way across an ocean reads: a crossing is a handful of files of about 100 kB instead of a
+Routing tiles (ADR-116): 20 degrees at 1 degree, every third hour: wind, current, rain and CAPE (IFS), the sea (WAM)
+and the second model's wind (GFS). Rain is a total, so a kept step holds what fell since the kept step before (the
+hourly steps between are summed). The index's "routingFields" names the fields the routing tiles carry. What a search for a way across an ocean reads: a crossing is a handful of files of about 100 kB instead of a
 hundred ocean tiles.
 
 FYRF v2 (little-endian; the whole file is raw DEFLATE, like the other .z kinds):
@@ -49,7 +50,9 @@ FS = fsspec.filesystem('s3', anon=True)          # listings; data reads use an a
 MAGIC, VERSION = b'FYRF', 2
 TILE, TILE_D = 5, 0.25                          # ocean tiles: 5 degrees at 0.25 degree
 ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1 degree, every third hour
-ROUTE_FIELDS = {2: [1, 2, 11, 12], 3: [7, 8, 9], 4: [1, 2]}   # by model id: IFS wind and current, WAM, GFS wind
+# By model id: IFS wind, rain, CAPE and current; WAM; GFS wind. Rain and CAPE since 2026-11-29 (Fyr ADR-125: the
+# Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show).
+ROUTE_FIELDS = {2: [1, 2, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
 NONE = 255
 KN = 1.943844
 
@@ -186,6 +189,21 @@ def quantise(field, a):
     else:
         raise ValueError(field)
     return np.where(bad, NONE, q).astype(np.uint8)
+
+def summed_rain(q, keep):
+    """Rain bytes (points x steps, each the total since the step before) at the kept steps: each the total since the
+    kept step before, from the stored bytes (so a check can make the same sum from the source). No value where no
+    step of the stretch has one."""
+    q = np.asarray(q)
+    mm = np.where(q == NONE, np.nan, dequantise(5, q))
+    out = np.empty((q.shape[0], len(keep)), np.uint8)
+    first = 0
+    for n, last in enumerate(keep):
+        stretch = mm[:, first:last + 1]
+        none = np.isnan(stretch).all(axis=1)
+        out[:, n] = np.where(none, NONE, quantise(5, np.nansum(stretch, axis=1)))
+        first = last + 1
+    return out
 
 def dequantise(field, q):
     q = np.asarray(q, np.float64)
@@ -408,7 +426,7 @@ def build(outdir, units):
                 continue                                                     # all land
             if u[2] == ROUTE:                                                # fewer fields, every third hour
                 keep = [i for i, (h, _) in enumerate(steps) if h % ROUTE_EVERY == 0]
-                fields = [(f, q[:, keep]) for f, q in fields if f in ROUTE_FIELDS[model.id]]
+                fields = [(f, summed_rain(q, keep) if f == 5 else q[:, keep]) for f, q in fields if f in ROUTE_FIELDS[model.id]]
                 sections[u].append((model, ref, [steps[i] for i in keep], rows, cols, dlat, dlon, fields))
                 continue
             sections[u].append((model, ref, steps, rows, cols, dlat, dlon, fields))
@@ -433,6 +451,7 @@ def build(outdir, units):
              'models': {k: v.strftime('%Y-%m-%dT%H:%M:%SZ') for k, v in runs.items()},
              'tileSize': TILE, 'cells': sorted(written['cells']), 'tiles': sorted(written['tiles']),
              'routingSize': ROUTE, 'routing': sorted(written['routing']),
+             'routingFields': sorted({f for fields in ROUTE_FIELDS.values() for f in fields}),
              'bytes': int(sum(sizes)),
              'attribution': 'Open-Meteo.com (CC BY 4.0): ECMWF IFS and WAM, MET Norway MET Nordic, NOAA GFS'}
     with open(f'{outdir}/index.json.tmp', 'w') as fh:
@@ -497,7 +516,7 @@ def check(outdir, n):
     bad = total = 0
     rng = random.Random(7)
     for name in rng.sample(files, min(n, len(files))):
-        _, heads = decode(inflate(open(f'{outdir}/{name}', 'rb').read()))
+        (_, _, size), heads = decode(inflate(open(f'{outdir}/{name}', 'rb').read()))
         for h in heads:
             model = by_model[h['model']]
             if (model.id, h['ref']) not in runs:
@@ -518,6 +537,18 @@ def check(outdir, n):
                 vals = model.values(fetch(run, steps[s][1], model.variables, (slice(0, 1), slice(k, k + 1)), (1,)))
             for f in h['fields']:
                 want = int(quantise(f, np.atleast_1d(vals[f]))[0])
+                if f == 5 and size == ROUTE:
+                    # A routing tile's rain: the source's steps since the unit's step before, summed as the build sums.
+                    after = h['hours'][s - 1] if s > 0 else -1
+                    stretch = sorted(hour for hour in stamp if after < hour <= steps[s][0])
+                    one = []
+                    for hour in stretch:
+                        if hasattr(model, 'nx'):
+                            v = model.values(fetch(run, stamp[hour], model.variables, sel, (1,)))
+                        else:
+                            v = model.values(fetch(run, stamp[hour], model.variables, (slice(0, 1), slice(k, k + 1)), (1,)))
+                        one.append(int(quantise(5, np.atleast_1d(v[5]))[0]))
+                    want = int(summed_rain(np.array([one], np.uint8), [len(one) - 1])[0, 0])
                 got = int(h['data'][f][p, s])
                 total += 1
                 if want != got:
