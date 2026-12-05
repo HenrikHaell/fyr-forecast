@@ -180,6 +180,9 @@ def quantise(field, a):
     elif field in (7, 9):
         q = np.clip(np.round(a * 10), 0, 254)
     elif field == 10:
+        # Below -40 C is real weather (2026120506: the Lena delta coast, c_72_119..121, a quarter of each cell, stopped
+        # the build at the bottom-of-scale gate). The byte cannot hold it, and -40 would be a wrong number: no value.
+        bad = bad | (a < -40.25)
         q = np.clip(np.round((a + 40) * 2), 0, 254)
     elif field == 11:
         q = np.clip(np.round(a / 0.02), 0, 254)
