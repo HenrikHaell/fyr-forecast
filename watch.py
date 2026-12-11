@@ -2,7 +2,8 @@
 
 The forecast is built from the 00 and 12 UTC runs and published some 8 h after each, so it is 20 h old at most
 when all is well. 30 h means a build has been missed (the gate stopped it, the source was late, or the schedule
-did not fire). Standard library only.
+did not fire). The run's own age is checked too (24 h): a build started by hand writes a new generatedAt
+on an old run, and it is the run's age the sailor sees. Standard library only.
 
   python watch.py            checks the live addresses, exit 1 with one line per fault
 """
@@ -12,6 +13,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 STALE_HOURS = 30
+RUN_STALE_HOURS = 24      # a 00/12 UTC run is replaced some 20 h after its own time at the latest
 INDEX = 'https://data.seaqio.com/forecast/v1/index.json'
 REACHABLE = [
     'https://data.seaqio.com/v1/manifest.json',
@@ -30,6 +32,12 @@ def forecast_fault(index, now):
     age = (now - made).total_seconds() / 3600
     if age >= STALE_HOURS:
         return f"forecast is {age:.0f} h old (run {index.get('run')}, published {index['generatedAt']})"
+    try:
+        run = datetime.strptime(str(index.get('run')), '%Y%m%d%H').replace(tzinfo=timezone.utc)
+    except ValueError:
+        run = None
+    if run and (now - run).total_seconds() / 3600 >= RUN_STALE_HOURS:
+        return f"forecast run {index['run']} is {(now - run).total_seconds() / 3600:.0f} h old: a newer run was missed"
     if not index.get('cells'):
         return f"forecast run {index.get('run')} lists no cells"
     return None
@@ -69,6 +77,8 @@ def selftest():
     assert 'h old' in forecast_fault({'run': 'r', 'generatedAt': '2026-11-21T17:59:00Z', 'cells': ['a']}, now)
     assert forecast_fault({'run': 'r', 'generatedAt': '2026-11-21T18:01:00Z', 'cells': ['a']}, now) is None
     assert 'no cells' in forecast_fault({'run': 'r', 'generatedAt': '2026-11-22T19:46:08Z', 'cells': []}, now)
+    assert forecast_fault({'run': '2026112212', 'generatedAt': '2026-11-22T20:10:00Z', 'cells': ['a']}, now) is None
+    assert 'missed' in forecast_fault({'run': '2026112100', 'generatedAt': '2026-11-22T19:46:08Z', 'cells': ['a']}, now)
     assert 'generatedAt' in forecast_fault({}, now)
     assert 'generatedAt' in forecast_fault({'generatedAt': 7}, now)
     print('FYR_WATCH_SELFTEST_OK')

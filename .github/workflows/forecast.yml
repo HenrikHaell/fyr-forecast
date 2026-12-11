@@ -1,8 +1,16 @@
 name: forecast
 on:
   schedule:
-    - cron: "20 */3 * * *"     # builds only when a newer IFS run is complete than the published one
+    # Builds only when a newer IFS run is complete than the published one, so a firing with nothing new costs a
+    # minute. Twice an hour because GitHub starts only a few of the scheduled firings (2026-12-10: 2 of 8 a day,
+    # and the 12 UTC run was missed). A second trigger outside GitHub starts this workflow by hand every hour.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: Build again even when the published run is the newest
+        type: boolean
+        default: false
 concurrency:
   group: forecast
   cancel-in-progress: false
@@ -34,7 +42,7 @@ jobs:
           latest=$(python om_forecast.py latest)
           published=$(curl -fsS "$FYR_PUBLIC_INDEX" | python -c "import json,sys; print(json.load(sys.stdin)['run'])" || echo none)
           echo "latest $latest, published $published"
-          if [ "$latest" != "$published" ] || [ "${{ github.event_name }}" = workflow_dispatch ]; then echo "go=1" >> "$GITHUB_OUTPUT"; fi
+          if [ "$latest" != "$published" ] || [ "${{ inputs.force }}" = true ]; then echo "go=1" >> "$GITHUB_OUTPUT"; fi
       - name: Build
         if: steps.newer.outputs.go == '1'
         run: python -u om_forecast.py build out --cells cells.txt --tiles all
