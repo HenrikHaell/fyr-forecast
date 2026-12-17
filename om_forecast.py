@@ -52,8 +52,9 @@ TILE, TILE_D = 5, 0.25                          # ocean tiles: 5 degrees at 0.25
 ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1 degree, every third hour
 # By model id: IFS wind, pressure, rain, CAPE and current; WAM; GFS wind. Rain and CAPE since 2026-11-29 (Fyr
 # ADR-125: the Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show); pressure
-# since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean).
-ROUTE_FIELDS = {2: [1, 2, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
+# since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean); gusts the
+# same evening (Fyr ADR-144: the gusts as a colour under the wind, zoomed out too).
+ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
 NONE = 255
 KN = 1.943844
 
