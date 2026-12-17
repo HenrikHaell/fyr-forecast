@@ -50,9 +50,10 @@ FS = fsspec.filesystem('s3', anon=True)          # listings; data reads use an a
 MAGIC, VERSION = b'FYRF', 2
 TILE, TILE_D = 5, 0.25                          # ocean tiles: 5 degrees at 0.25 degree
 ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1 degree, every third hour
-# By model id: IFS wind, rain, CAPE and current; WAM; GFS wind. Rain and CAPE since 2026-11-29 (Fyr ADR-125: the
-# Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show).
-ROUTE_FIELDS = {2: [1, 2, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
+# By model id: IFS wind, pressure, rain, CAPE and current; WAM; GFS wind. Rain and CAPE since 2026-11-29 (Fyr
+# ADR-125: the Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show); pressure
+# since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean).
+ROUTE_FIELDS = {2: [1, 2, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
 NONE = 255
 KN = 1.943844
 
