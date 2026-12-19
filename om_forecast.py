@@ -442,8 +442,10 @@ def build(outdir, units):
     os.makedirs(folder, exist_ok=True)
     sizes, written = [], {'cells': [], 'tiles': [], 'routing': []}
     for u, secs in sections.items():
-        if not secs or (u[2] != 1 and not any(m is WAM for m, *_ in secs)):
-            continue                                                         # nothing, or a land-only tile
+        # A 5-degree tile with no sea is left out; a routing tile never: the isobars run over land too (Fyr, 2026-12-19:
+        # 40_-120 over the USA and three in Asia were missing, a square hole in the pressure chart).
+        if not secs or (u[2] == TILE and not any(m is WAM for m, *_ in secs)):
+            continue
         z = deflate(encode(u, secs))
         path = f'{folder}/{unit_name(u)}.fyrf.z'
         with open(path + '.tmp', 'wb') as fh:
