@@ -513,6 +513,18 @@ def decode(data):
 
 # MARK: check
 
+UNIT_ERROR_SHARE = 0.05
+
+def unit_errors(pinned, carried):
+    """Which (model, field, edge) are pinned in so many units that it is a unit error and not weather: more than
+    UNIT_ERROR_SHARE of the units that carry the field, and more than three. As (key, units pinned, units carrying)."""
+    out = []
+    for (model, f, edge), count in sorted(pinned.items()):
+        of = carried.get((model, f), 0)
+        if count > 3 and count > UNIT_ERROR_SHARE * of:
+            out.append(((model, f, edge), count, of))
+    return out
+
 def check(outdir, n):
     """Re-read random values from the bucket by point and compare with the decoded cells."""
     run_id = json.load(open(f'{outdir}/index.json'))['run']
@@ -561,25 +573,33 @@ def check(outdir, n):
                 if want != got:
                     bad += 1
                     print(f'MISMATCH {name} {model.name} field {f} at {plat:.3f},{plon:.3f} +{steps[s][0]} h: {got} != {want}')
-    # Units: a field pinned at the edge of its byte range is a unit error (IFS pressure came in Pa), not weather.
+    # Units: a field pinned at the edge of its byte range is a unit error (IFS pressure came in Pa), not weather. A unit
+    # error shows in every unit of the model; weather shows in a few. Three times a single place stopped the whole
+    # world's forecast (CAPE off northern Australia, -40 C on the Lena delta coast, a sea from the north off Sarawak),
+    # so the build stops only when the field is pinned in many units (unit_errors). The rest is printed and published.
+    pinned, carried = {}, {}
     for name in files:
         _, heads = decode(inflate(open(f'{outdir}/{name}', 'rb').read()))
         for h in heads:
             for f, q in h['data'].items():
                 valid = q[q != NONE]
+                if not valid.size:
+                    continue
+                carried[h['model'], f] = carried.get((h['model'], f), 0) + 1
                 # CAPE reaches the top byte (5080 J/kg) in real weather: the IFS gave a median of 4440 and a peak of 6580
                 # J/kg off northern Australia in the build-up to the wet season (2026112100, 2026112200: c_-15_128 at
-                # 20-22 % stopped both builds). Above 5000 the thunder risk reads the same, so only a field pinned
-                # almost everywhere is taken for a unit error.
+                # 20-22 %). Above 5000 the thunder risk reads the same, so only CAPE pinned almost everywhere counts.
                 # A direction (wind 2, sea 8, current 12) has no top of the scale: byte 254 is 358-359 degrees, a sea
-                # from just west of north. In the north-east monsoon the sea reaches the coast of Sarawak from there
-                # (2026122200: c_2_112 at 23 % stopped three builds). A direction's unit is checked value by value above.
-                if valid.size and f not in (2, 8, 12) and (valid == 254).mean() > (0.9 if f == 6 else 0.2):
-                    bad += 1
-                    print(f'CLIPPED {name} model {h["model"]} field {f}: {100 * (valid == 254).mean():.0f}% at the top of the scale')
-                if valid.size and f in (4, 10) and (valid == 0).mean() > 0.2:
-                    bad += 1
-                    print(f'CLIPPED {name} model {h["model"]} field {f}: {100 * (valid == 0).mean():.0f}% at the bottom of the scale')
+                # from just west of north (2026122200: c_2_112 off Sarawak at 23 %). Its unit is checked value by value.
+                if f not in (2, 8, 12) and (valid == 254).mean() > (0.9 if f == 6 else 0.2):
+                    pinned.setdefault((h['model'], f, 'top'), []).append(name)
+                    print(f'EDGE {name} model {h["model"]} field {f}: {100 * (valid == 254).mean():.0f}% at the top of the scale')
+                if f in (4, 10) and (valid == 0).mean() > 0.2:
+                    pinned.setdefault((h['model'], f, 'bottom'), []).append(name)
+                    print(f'EDGE {name} model {h["model"]} field {f}: {100 * (valid == 0).mean():.0f}% at the bottom of the scale')
+    for (model, f, edge), count, of in unit_errors({k: len(v) for k, v in pinned.items()}, carried):
+        bad += 1
+        print(f'CLIPPED model {model} field {f}: {count} of {of} units at the {edge} of the scale')
     print(f'checked {total} values, {bad} mismatches')
     if bad == 0 and total > 0:
         print('FYR_GATE_FORECAST_CELLS_OK')
