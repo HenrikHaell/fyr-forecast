@@ -571,7 +571,10 @@ def check(outdir, n):
                 # J/kg off northern Australia in the build-up to the wet season (2026112100, 2026112200: c_-15_128 at
                 # 20-22 % stopped both builds). Above 5000 the thunder risk reads the same, so only a field pinned
                 # almost everywhere is taken for a unit error.
-                if valid.size and (valid == 254).mean() > (0.9 if f == 6 else 0.2):
+                # A direction (wind 2, sea 8, current 12) has no top of the scale: byte 254 is 358-359 degrees, a sea
+                # from just west of north. In the north-east monsoon the sea reaches the coast of Sarawak from there
+                # (2026122200: c_2_112 at 23 % stopped three builds). A direction's unit is checked value by value above.
+                if valid.size and f not in (2, 8, 12) and (valid == 254).mean() > (0.9 if f == 6 else 0.2):
                     bad += 1
                     print(f'CLIPPED {name} model {h["model"]} field {f}: {100 * (valid == 254).mean():.0f}% at the top of the scale')
                 if valid.size and f in (4, 10) and (valid == 0).mean() > 0.2:
