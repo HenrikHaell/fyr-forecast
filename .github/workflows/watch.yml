@@ -1,12 +1,14 @@
 name: watch
-# The alarm: fails, and so sends GitHub's failure notice, when the published run is over 24 h old (or its file 30 h) or the
-# pack manifest or the website does not answer. Independent of the build job, which can fail or not fire at all.
+# The alarm: fails, and so sends GitHub's failure notice, when a run is not out 9.5 h after its own time, when the two
+# newest builds both failed (with the step), when the published run is over 24 h old (or its file 30 h), or when the pack
+# manifest or the website does not answer. Independent of the build job, which can fail or not fire at all.
 on:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   watch:
     runs-on: ubuntu-latest
@@ -15,3 +17,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 watch.py selftest
       - run: python3 watch.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

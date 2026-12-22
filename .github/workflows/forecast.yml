@@ -48,7 +48,13 @@ jobs:
         run: python -u om_forecast.py build out --cells cells.txt --tiles all
       - name: Check against the source
         if: steps.newer.outputs.go == '1'
-        run: python -u om_forecast.py check out 60 | tee check.log && grep -q FYR_GATE_FORECAST_CELLS_OK check.log
+        # A stopped build says why on the run's own page and in the failure notice (the lines the gate stopped at).
+        run: |
+          python -u om_forecast.py check out 60 | tee check.log
+          if ! grep -q FYR_GATE_FORECAST_CELLS_OK check.log; then
+            grep -E "^(CLIPPED|MISMATCH)" check.log | head -5 | sed 's/^/::error title=Forecast gate::/'
+            exit 1
+          fi
       - name: Upload
         if: steps.newer.outputs.go == '1'
         run: ./upload.sh out
