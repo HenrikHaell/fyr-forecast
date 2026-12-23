@@ -197,15 +197,16 @@ def quantise(field, a):
 
 def summed_rain(q, keep):
     """Rain bytes (points x steps, each the total since the step before) at the kept steps: each the total since the
-    kept step before, from the stored bytes (so a check can make the same sum from the source). No value where no
-    step of the stretch has one."""
+    kept step before, from the stored bytes (so a check can make the same sum from the source). No value where any
+    step of the stretch has none: the sum of the steps that are there is part of the rain, and would read as all of
+    it (Codex's audit, seaqio-marketing issue 36; in the published run 2026122300 no stretch was partly missing)."""
     q = np.asarray(q)
     mm = np.where(q == NONE, np.nan, dequantise(5, q))
     out = np.empty((q.shape[0], len(keep)), np.uint8)
     first = 0
     for n, last in enumerate(keep):
         stretch = mm[:, first:last + 1]
-        none = np.isnan(stretch).all(axis=1)
+        none = np.isnan(stretch).any(axis=1)
         out[:, n] = np.where(none, NONE, quantise(5, np.nansum(stretch, axis=1)))
         first = last + 1
     return out
