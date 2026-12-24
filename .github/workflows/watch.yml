@@ -9,13 +9,21 @@ on:
 permissions:
   contents: read
   actions: read
+# Two jobs, so the notice names what failed: `forecast` is what the app reads, `website` is seaqio.com's pages.
 jobs:
-  watch:
+  forecast:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - run: python3 watch.py selftest
-      - run: python3 watch.py
+      - run: python3 watch.py forecast
         env:
           GITHUB_TOKEN: ${{ github.token }}
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 watch.py selftest
+      - run: python3 watch.py website
