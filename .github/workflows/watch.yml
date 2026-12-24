@@ -9,7 +9,10 @@ on:
 permissions:
   contents: read
   actions: read
-# Two jobs, so the notice names what failed: `forecast` is what the app reads, `website` is seaqio.com's pages.
+# Jobs, so the notice names what failed: `forecast` is what the app reads, `website` is seaqio.com's pages.
+# The website is asked from two machines before it counts as down: twice on 2026-12-24 one runner got no TLS answer
+# from seaqio.com for over five minutes while the site answered everyone else, and the runs before and after were fine.
+# So `website` only notes what it saw, and `website-again` asks from a fresh runner and is the one that can fail.
 jobs:
   forecast:
     runs-on: ubuntu-latest
@@ -23,7 +26,26 @@ jobs:
   website:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      ok: ${{ steps.ask.outputs.ok }}
     steps:
       - uses: actions/checkout@v4
       - run: python3 watch.py selftest
+      - id: ask
+        run: |
+          if python3 watch.py website; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::seaqio.com did not answer this runner; asking again from another one"
+            echo "this runner's address: $(curl -s -m 10 https://checkip.amazonaws.com || echo unknown)"
+          fi
+  website-again:
+    needs: website
+    if: needs.website.outputs.ok != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "this runner's address $(curl -s -m 10 https://checkip.amazonaws.com || echo unknown)"
       - run: python3 watch.py website
