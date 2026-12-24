@@ -6,13 +6,16 @@ gate stopped every build from 07 UTC and the first alarm came at 12 UTC):
   - late: a run is not out 9.5 h after its own time (one failed hourly try on top of the usual 8 h);
   - the build: the two newest finished builds both failed, with the step that failed.
 The older limits stay under them: the file 30 h old, the run 24 h old (a build started by hand writes a new
-generatedAt on an old run, and it is the run's age the sailor sees). Standard library only.
+generatedAt on an old run, and it is the run's age the sailor sees). An address that does not answer is asked once
+more after a pause before it is a fault (24 December 2026: one TLS handshake to the website timed out at 02:14 UTC,
+the alarm went, and the next run an hour later was fine). Standard library only.
 
   python watch.py            checks the live addresses, exit 1 with one line per fault
 """
 import json
 import os
 import sys
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -83,6 +86,18 @@ def fetch(url, limit=None):
         return response.read(limit) if limit else response.read()
 
 
+def patient(url, limit=None, tries=2, pause=20, read=fetch, sleep=time.sleep):
+    """`fetch`, asked again after a pause when it does not answer: one timeout is not an address that is down."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return read(url, limit)
+        except Exception as error:  # noqa: BLE001 - whatever it was, the last try's error is the fault
+            if not left:
+                raise
+            print(f'FYR_WATCH_NOTE {url}: {error}; asked again in {pause} s')
+            sleep(pause)
+
+
 def builds():
     """The newest finished forecast builds, newest first, the newest with the step it failed at."""
     runs = json.loads(fetch(BUILDS))['workflow_runs']
@@ -96,7 +111,7 @@ def builds():
 def main():
     faults = []
     try:
-        fault = forecast_fault(json.loads(fetch(INDEX)), datetime.now(timezone.utc))
+        fault = forecast_fault(json.loads(patient(INDEX)), datetime.now(timezone.utc))
         if fault:
             faults.append(fault)
     except Exception as error:  # noqa: BLE001 - any failure to read it is the fault
@@ -109,7 +124,7 @@ def main():
         print(f'FYR_WATCH_NOTE builds not read: {error}')
     for url in REACHABLE:
         try:
-            if not fetch(url, 64):
+            if not patient(url, 64):
                 faults.append(f'{url}: empty')
         except Exception as error:  # noqa: BLE001
             faults.append(f'{url}: {error}')
@@ -147,6 +162,24 @@ def selftest():
     assert 'failed 2 times in a row since 2026-12-22T07:23:28Z' in two and "'Check against the source'" in two
     assert build_fault([bad, {'conclusion': 'cancelled', 'updated_at': 'c'}, bad, ok]).startswith('the forecast build has failed 2 times')
     assert '2 or more times' in build_fault([bad, bad])
+    # An address that does not answer is asked once more: one timeout is no fault, two are, and the second error is the one told.
+    def failing(times, calls):
+        def read(url, limit):
+            calls.append(url)
+            if len(calls) <= times:
+                raise OSError(f'timed out {len(calls)}')
+            return b'x'
+        return read
+    calls, waits = [], []
+    assert patient('u', 64, read=failing(1, calls), sleep=waits.append) == b'x' and len(calls) == 2 and waits == [20]
+    calls, waits = [], []
+    try:
+        patient('u', 64, read=failing(2, calls), sleep=waits.append)
+        raise AssertionError('two timeouts are a fault')
+    except OSError as error:
+        assert str(error) == 'timed out 2' and len(calls) == 2 and waits == [20]
+    calls, waits = [], []
+    assert patient('u', read=failing(0, calls), sleep=waits.append) == b'x' and len(calls) == 1 and waits == []
     print('FYR_WATCH_SELFTEST_OK')
 
 
