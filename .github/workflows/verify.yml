@@ -1,0 +1,49 @@
+name: verify
+# Forecast against measurement (verify.py): once a day, pair yesterday's wind observations from the world's buoys,
+# coastal stations and ships with what each model said for the same place and hour 6 hours to 8 days earlier. The
+# pairs are kept in the bucket under verify/ (not served by the Worker), one small file per valid time. Raw material for a register of how the
+# models did; nothing here is shown in the app. Not part of the forecast build: a failure here stops no forecast.
+on:
+  schedule:
+    - cron: "40 4 * * *"
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "UTC day to pair, YYYY-MM-DD (empty: yesterday)"
+        required: false
+permissions:
+  contents: read
+jobs:
+  pairs:
+    if: vars.FYR_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      FYR_S3_ENDPOINT: ${{ secrets.FYR_S3_ENDPOINT }}
+      FYR_BUCKET: ${{ vars.FYR_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.FYR_S3_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.FYR_S3_SECRET }}
+      AWS_RETRY_MODE: adaptive
+      AWS_MAX_ATTEMPTS: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python3 verify.py selftest
+      - name: Pair
+        env:
+          DAY: ${{ inputs.day }}
+          VERIFY_WHOLE_FILES: "1"
+        run: |
+          case "$DAY" in ""|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "::error::day must be YYYY-MM-DD"; exit 1;; esac
+          python3 -u verify.py pairs data/pairs $DAY
+      - name: Keep
+        # Outside the four prefixes the Worker serves (v1, forecast/v1, basemap/v1, temps/v1): data.seaqio.com answers
+        # 404 for verify/, so the pairs are kept but not handed out.
+        run: |
+          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors data/pairs "s3://$FYR_BUCKET/verify/pairs" \
+            --content-type application/gzip --cache-control "private, no-store"
+          echo "kept $(find data/pairs -name '*.csv.gz' | wc -l) files"
