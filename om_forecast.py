@@ -9,6 +9,8 @@ coastal 1-degree cells (the chart's coast cells) and 5-degree ocean tiles for pa
   ecmwf_wam        ECMWF WAM waves, O1280, 10 d         -> section 3, as IFS
   ncep_gfs013      NOAA GFS, 0.117 degree, 15 d (3-hourly) -> section 4, wind only at 0.25 degree: a second
                    opinion beside ECMWF (where the two agree the forecast is firmer; ADR-114)
+  ncep_hgefs025_ensemble_mean  NOAA HGEFS, 0.25 degree, 10 d (6-hourly) -> section 5, the wind's spread (optional)
+  ecmwf_aifs025_single         ECMWF AIFS, 0.25 degree, 15 d (6-hourly) -> section 6, wind only (optional)
 
 Output: OUTDIR/<run id>/c_<lat>_<lon>.fyrf.z (cells), OUTDIR/<run id>/o_<lat>_<lon>.fyrf.z (tiles, named by
 their south-west corner, multiples of 5), OUTDIR/<run id>/r_<lat>_<lon>.fyrf.z (routing tiles, see below) and
@@ -33,6 +35,7 @@ Bytes (255 = no value, e.g. waves on land or outside a regional model):
   6 CAPE 20 J/kg   7 wave height 0.1 m   8 wave direction (from) 360/255 deg   9 wave period 0.1 s
   10 temperature 2 m 0.5 C from -40 C   11 current speed 0.02 m/s   12 current direction (towards) 360/255 deg
   13 visibility: 100 m to 10 km, then 100 + km - 10 (to 164 km)
+  14 wind spread 0.25 m/s: how far NOAA's ensemble members differ on the wind (the forecast's own uncertainty)
 
 Usage:
   om_forecast.py build OUTDIR [--cells FILE | --box LAT0 LAT1 LON0 LON1] [--tiles all | --tiles-box LAT0 LAT1 LON0 LON1]
@@ -54,7 +57,7 @@ ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1
 # ADR-125: the Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show); pressure
 # since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean); gusts the
 # same evening (Fyr ADR-144: the gusts as a colour under the wind, zoomed out too).
-ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2]}
+ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2], 5: [14], 6: [1, 2]}
 NONE = 255
 KN = 1.943844
 
@@ -160,7 +163,102 @@ class GFS:
         u, w = v['wind_u_component_10m'], v['wind_v_component_10m']
         return {1: np.hypot(u, w), 2: (np.degrees(np.arctan2(-u, -w)) + 360) % 360}
 
-MODELS = [Nordic, IFS, WAM, GFS]
+class Spread:
+    """NOAA's hybrid ensemble (HGEFS: 31 GEFS members and 31 from its AI twin), mean and spread on a quarter-degree
+    grid (row 0 = 90 S, column 0 = 180 W), every sixth hour to 10 days, four runs a day. Only the wind's spread is
+    kept: the standard deviation of the members' east and north wind, as one length. It says how sure the forecast
+    is, hour by hour and place by place (Fyr ADR-168: measured over three start days in December 2026, the wind
+    ECMWF gave was within one spread of what came 80-82 % of the time at every lead from 1 to 7 days, and it tells
+    where ECMWF goes wrong better than the gap to GFS does). Public domain (U.S. Government work), read from
+    Open-Meteo's bucket.
+
+    Optional: a run that is missing or unreadable leaves the forecast without the spread, never without the forecast
+    (Henrik 2026-12-22: the forecast must be stable). Its runs finish about nine and a half hours after their time, so
+    a build reads the run six hours older than ECMWF's."""
+    id, name, dlat, dlon, horizon, reach = 5, 'ncep_hgefs025_ensemble_mean', 0.25, 0.25, 240, 240
+    fields = [14]
+    nx, ny = 1440, 721
+    optional, max_age = True, 36                 # hours: normally 13 at the morning build, 19 at a late rebuild
+
+    @classmethod
+    def index(cls, lat, lon):
+        j = np.round((np.asarray(lat) + 90) * 4).astype(int)
+        i = np.round((np.asarray(lon) + 180) * 4).astype(int) % cls.nx
+        return np.clip(j, 0, cls.ny - 1), i
+
+    variables = ['wind_u_component_10m_spread', 'wind_v_component_10m_spread']
+
+    @staticmethod
+    def values(v):
+        return {14: np.hypot(v['wind_u_component_10m_spread'], v['wind_v_component_10m_spread'])}
+
+class AIFS:
+    """ECMWF's AIFS (its machine-learned model, the single run) on a quarter-degree grid (row 0 = 90 S, column 0 =
+    180 W), wind only, every sixth hour to 15 days, four runs a day: one more opinion beside IFS and GFS, for the
+    comparison of models at a place (Fyr ADR-168; it is shown as one model among the others, never as the answer).
+    ECMWF open data (CC BY 4.0), read from Open-Meteo's bucket.
+
+    Optional, as the spread is: a run that is missing, unreadable or too old leaves the forecast without this
+    section, never without the forecast."""
+    id, name, dlat, dlon, horizon, reach = 6, 'ecmwf_aifs025_single', 0.25, 0.25, 360, 240
+    fields = [1, 2]
+    nx, ny = 1440, 721
+    optional, max_age = True, 30                 # hours
+
+    @classmethod
+    def index(cls, lat, lon):
+        j = np.round((np.asarray(lat) + 90) * 4).astype(int)
+        i = np.round((np.asarray(lon) + 180) * 4).astype(int) % cls.nx
+        return np.clip(j, 0, cls.ny - 1), i
+
+    variables = ['wind_u_component_10m', 'wind_v_component_10m']
+    values = staticmethod(GFS.values)
+
+class GEM:
+    """Canada's global model (CMC GEM, the GDPS) on its 2400 x 1201 grid of 0.15 degree (row 0 = 90 S, column 0 =
+    180 W), wind only, every third hour to 10 days, two runs a day: one more opinion for the comparison of models
+    at a place (Fyr ADR-168). Environment and Climate Change Canada's open data (its Data Servers End-use Licence:
+    the source is named), read from Open-Meteo's bucket. The file gives speed and direction, not east and north.
+
+    Optional, as the spread is. NOT PUBLISHED: a local trial until the licence text is read at its source."""
+    id, name, dlat, dlon, horizon, reach, every = 7, 'cmc_gem_gdps_15km', 0.25, 0.25, 240, 200, 3
+    fields = [1, 2]
+    nx, ny = 2400, 1201
+    optional, max_age = True, 30                 # hours
+
+    @classmethod
+    def index(cls, lat, lon):
+        j = np.round((np.asarray(lat) + 90) / 0.15).astype(int)
+        i = np.round((np.asarray(lon) + 180) / 0.15).astype(int) % cls.nx
+        return np.clip(j, 0, cls.ny - 1), i
+
+    variables = ['wind_speed_10m', 'wind_direction_10m']
+
+    @staticmethod
+    def values(v):
+        return {1: v['wind_speed_10m'], 2: np.asarray(v['wind_direction_10m']) % 360}
+
+class ARPEGE:
+    """Meteo-France's global model (ARPEGE, the world product at a quarter degree; row 0 = 90 S, column 0 = 180 W),
+    wind only, every third hour to 4 days: one more opinion for the comparison of models at a place (Fyr ADR-168).
+    Meteo-France's open data (Etalab Open Licence 2.0: the source is named), read from Open-Meteo's bucket.
+
+    Optional, as the spread is. NOT PUBLISHED: a local trial until the licence text is read at its source."""
+    id, name, dlat, dlon, horizon, reach, every = 8, 'meteofrance_arpege_world025', 0.25, 0.25, 102, 90, 3
+    fields = [1, 2]
+    nx, ny = 1440, 721
+    optional, max_age = True, 30                 # hours
+    variables = ['wind_u_component_10m', 'wind_v_component_10m']
+    values = staticmethod(GFS.values)
+
+    @classmethod
+    def index(cls, lat, lon):
+        j = np.round((np.asarray(lat) + 90) * 4).astype(int)
+        i = np.round((np.asarray(lon) + 180) * 4).astype(int) % cls.nx
+        return np.clip(j, 0, cls.ny - 1), i
+
+# GEM and ARPEGE only with FYR_TRIAL_MODELS=1: a local trial, never in a published build until their licences are read.
+MODELS = [Nordic, IFS, WAM, GFS, Spread, AIFS] + ([GEM, ARPEGE] if os.environ.get('FYR_TRIAL_MODELS') == '1' else [])
 
 # MARK: quantisation
 
@@ -191,6 +289,8 @@ def quantise(field, a):
     elif field == 13:
         m = np.maximum(a, 0)
         q = np.where(m <= 10000, np.round(m / 100), np.round(100 + (m - 10000) / 1000)).clip(0, 254)
+    elif field == 14:
+        q = np.clip(np.round(a / 0.25), 0, 254)
     else:
         raise ValueError(field)
     return np.where(bad, NONE, q).astype(np.uint8)
@@ -229,6 +329,8 @@ def dequantise(field, q):
         v = q * 0.02
     elif field == 13:
         v = np.where(q <= 100, q * 100, 10000 + (q - 100) * 1000)
+    elif field == 14:
+        v = q * 0.25
     else:
         v = q / 10
     return np.where(q == NONE, np.nan, v)
@@ -376,68 +478,86 @@ def unit_grid(model, unit):
     lo = lon + dlon * np.arange(cols)
     return rows, cols, dlat, dlon, np.repeat(la, cols), np.tile(lo, rows)
 
+def add_model(model, units, sections):
+    """One model's section for every unit that takes it, appended to sections[unit]. Returns the run's reference
+    time, or None where no unit lies inside the model. Nothing is appended before every step is read, so a model
+    that fails leaves the units as they were."""
+    run, ref, valid = latest_run(model)
+    age = (datetime.now(timezone.utc) - ref).total_seconds() / 3600
+    if age > getattr(model, 'max_age', math.inf):
+        raise RuntimeError(f'the newest run is {age:.0f} h old')              # an old spread reads as surer than it is
+    steps = pick_steps(ref, valid, model.horizon, getattr(model, 'every', 1))
+    t0 = time.time()
+    used = [u for u in units if (model is not Nordic or u[2] == 1) and (u[2] != ROUTE or model.id in ROUTE_FIELDS)]
+    grids = {u: unit_grid(model, u) for u in used}
+    if hasattr(model, 'nx'):                                             # a 2-D grid: MET Nordic, GFS
+        idx = {u: model.index(g[4], g[5]) for u, g in grids.items()}
+        used = [u for u in used if (idx[u][0] >= 0).mean() >= 0.5]       # cells mostly inside the domain
+        if not used:
+            print(f'{model.name}: no cell inside the domain'); return None
+        J = np.concatenate([idx[u][0] for u in used]); I = np.concatenate([idx[u][1] for u in used])
+        inside = J >= 0
+        j0, j1, i0, i1 = J[inside].min(), J[inside].max() + 1, I[inside].min(), I[inside].max() + 1
+        names, sel, shape = model.variables, (slice(j0, j1), slice(i0, i1)), (j1 - j0, i1 - i0)
+        jj, ii = np.maximum(J, 0) - j0, np.maximum(I, 0) - i0
+
+        def pick(w, f):
+            return np.where(inside, quantise(f, w[f][jj, ii]), NONE)
+    else:
+        K = np.concatenate([model.index(grids[u][4], grids[u][5]) for u in used])
+        a0, a1 = int(K.min()), int(K.max()) + 1
+        names, sel, shape = model.variables, (slice(0, 1), slice(a0, a1)), (a1 - a0,)
+        kk = K - a0
+
+        def pick(w, f):
+            return quantise(f, w[f][kk])
+    npts = sum(grids[u][0] * grids[u][1] for u in used)
+    out = {f: np.empty((npts, len(steps)), np.uint8) for f in model.fields}   # all points x steps, per field
+
+    done = [0]
+
+    def reduce(v, i):
+        w = model.values(v)
+        for f in model.fields:
+            out[f][:, i] = pick(w, f)
+        done[0] += 1
+        if done[0] % 12 == 0 or done[0] == len(steps):
+            print(f'  {model.name}: {done[0]}/{len(steps)} steps, {time.time() - t0:.0f} s', flush=True)
+
+    fetch_steps_local(run, [t for _, t in steps], names, sel, shape, reduce)
+    at = 0
+    for u in used:
+        rows, cols, dlat, dlon = grids[u][:4]
+        n = rows * cols
+        fields = [(f, out[f][at:at + n]) for f in model.fields]
+        at += n
+        if model is WAM and all((q == NONE).all() for _, q in fields):
+            continue                                                     # all land
+        if u[2] == ROUTE:                                                # fewer fields, every third hour
+            keep = [i for i, (h, _) in enumerate(steps) if h % ROUTE_EVERY == 0]
+            fields = [(f, summed_rain(q, keep) if f == 5 else q[:, keep]) for f, q in fields if f in ROUTE_FIELDS[model.id]]
+            sections[u].append((model, ref, [steps[i] for i in keep], rows, cols, dlat, dlon, fields))
+            continue
+        sections[u].append((model, ref, steps, rows, cols, dlat, dlon, fields))
+    print(f'{model.name}: run {ref:%Y-%m-%d %H}Z, {len(steps)} steps (to +{steps[-1][0]} h), {len(used)} units, '
+          f'{npts} points, {time.time() - t0:.0f} s', flush=True)
+    return ref
+
 def build(outdir, units):
     """One FYRF per unit into OUTDIR/<run id>/, then OUTDIR/index.json. Returns the run id."""
     sections = {u: [] for u in units}
     runs = {}
     for model in MODELS:
-        run, ref, valid = latest_run(model)
-        steps = pick_steps(ref, valid, model.horizon, getattr(model, 'every', 1))
-        runs[model.name] = ref
-        t0 = time.time()
-        used = [u for u in units if (model is not Nordic or u[2] == 1) and (u[2] != ROUTE or model.id in ROUTE_FIELDS)]
-        grids = {u: unit_grid(model, u) for u in used}
-        if hasattr(model, 'nx'):                                             # a 2-D grid: MET Nordic, GFS
-            idx = {u: model.index(g[4], g[5]) for u, g in grids.items()}
-            used = [u for u in used if (idx[u][0] >= 0).mean() >= 0.5]       # cells mostly inside the domain
-            if not used:
-                print(f'{model.name}: no cell inside the domain'); continue
-            J = np.concatenate([idx[u][0] for u in used]); I = np.concatenate([idx[u][1] for u in used])
-            inside = J >= 0
-            j0, j1, i0, i1 = J[inside].min(), J[inside].max() + 1, I[inside].min(), I[inside].max() + 1
-            names, sel, shape = model.variables, (slice(j0, j1), slice(i0, i1)), (j1 - j0, i1 - i0)
-            jj, ii = np.maximum(J, 0) - j0, np.maximum(I, 0) - i0
-
-            def pick(w, f):
-                return np.where(inside, quantise(f, w[f][jj, ii]), NONE)
-        else:
-            K = np.concatenate([model.index(grids[u][4], grids[u][5]) for u in used])
-            a0, a1 = int(K.min()), int(K.max()) + 1
-            names, sel, shape = model.variables, (slice(0, 1), slice(a0, a1)), (a1 - a0,)
-            kk = K - a0
-
-            def pick(w, f):
-                return quantise(f, w[f][kk])
-        npts = sum(grids[u][0] * grids[u][1] for u in used)
-        out = {f: np.empty((npts, len(steps)), np.uint8) for f in model.fields}   # all points x steps, per field
-
-        done = [0]
-
-        def reduce(v, i):
-            w = model.values(v)
-            for f in model.fields:
-                out[f][:, i] = pick(w, f)
-            done[0] += 1
-            if done[0] % 12 == 0 or done[0] == len(steps):
-                print(f'  {model.name}: {done[0]}/{len(steps)} steps, {time.time() - t0:.0f} s', flush=True)
-
-        fetch_steps_local(run, [t for _, t in steps], names, sel, shape, reduce)
-        at = 0
-        for u in used:
-            rows, cols, dlat, dlon = grids[u][:4]
-            n = rows * cols
-            fields = [(f, out[f][at:at + n]) for f in model.fields]
-            at += n
-            if model is WAM and all((q == NONE).all() for _, q in fields):
-                continue                                                     # all land
-            if u[2] == ROUTE:                                                # fewer fields, every third hour
-                keep = [i for i, (h, _) in enumerate(steps) if h % ROUTE_EVERY == 0]
-                fields = [(f, summed_rain(q, keep) if f == 5 else q[:, keep]) for f, q in fields if f in ROUTE_FIELDS[model.id]]
-                sections[u].append((model, ref, [steps[i] for i in keep], rows, cols, dlat, dlon, fields))
+        if getattr(model, 'optional', False):
+            try:
+                ref = add_model(model, units, sections)
+            except (SystemExit, Exception) as e:                             # an optional layer never stops the forecast
+                print(f'SKIPPED {model.name}: {e!r}', flush=True)
                 continue
-            sections[u].append((model, ref, steps, rows, cols, dlat, dlon, fields))
-        print(f'{model.name}: run {ref:%Y-%m-%d %H}Z, {len(steps)} steps (to +{steps[-1][0]} h), {len(used)} units, '
-              f'{npts} points, {time.time() - t0:.0f} s', flush=True)
+        else:
+            ref = add_model(model, units, sections)
+        if ref is not None:
+            runs[model.name] = ref
     run_id = runs['ecmwf_ifs'].strftime('%Y%m%d%H')
     folder = f'{outdir}/{run_id}'
     os.makedirs(folder, exist_ok=True)
@@ -461,7 +581,7 @@ def build(outdir, units):
              'routingSize': ROUTE, 'routing': sorted(written['routing']),
              'routingFields': sorted({f for fields in ROUTE_FIELDS.values() for f in fields}),
              'bytes': int(sum(sizes)),
-             'attribution': 'Open-Meteo.com (CC BY 4.0): ECMWF IFS and WAM, MET Norway MET Nordic, NOAA GFS'}
+             'attribution': 'Open-Meteo.com (CC BY 4.0): ECMWF IFS and WAM, MET Norway MET Nordic, NOAA GFS and HGEFS, ECMWF AIFS'}
     with open(f'{outdir}/index.json.tmp', 'w') as fh:
         json.dump(index, fh, separators=(',', ':'))
     os.replace(f'{outdir}/index.json.tmp', f'{outdir}/index.json')

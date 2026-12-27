@@ -29,6 +29,8 @@ jobs:
       FYR_PUBLIC_INDEX: ${{ vars.FYR_PUBLIC_INDEX }}
       AWS_ACCESS_KEY_ID: ${{ secrets.FYR_S3_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.FYR_S3_SECRET }}
+      # GEM and ARPEGE as optional sections 7 and 8 (Fyr ADR-175): an optional section never stops the build.
+      FYR_TRIAL_MODELS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
