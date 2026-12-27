@@ -94,5 +94,5 @@ jobs:
           for back in $(seq 0 8); do args+=(--include "*$(date -u -d "-$back days" +%F)T*"); done
           aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors "s3://$FYR_BUCKET/verify/pairs" data/pairs "${args[@]}"
           python3 -u verify.py points data/pairs data/points.json
-          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto cp --only-show-errors data/points.json "s3://$FYR_BUCKET/forecast/v1/obs/points.json" \
-            --content-type application/json --cache-control "public, max-age=900"
+          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto cp --only-show-errors data/points.json "s3://$FYR_BUCKET/forecast/v1/obs/latest.json" \
+            --content-type application/json --cache-control "public, max-age=300"
