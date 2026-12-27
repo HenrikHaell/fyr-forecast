@@ -646,19 +646,27 @@ def unit_errors(pinned, carried):
             out.append(((model, f, edge), count, of))
     return out
 
+OPTIONAL_CHECKS = 10
+
 def check(outdir, n):
     """Re-read random values from the bucket by point and compare with the decoded cells."""
     run_id = json.load(open(f'{outdir}/index.json'))['run']
     outdir = f'{outdir}/{run_id}'
     files = sorted(f for f in os.listdir(outdir) if f.endswith('.fyrf.z'))
     by_model = {m.id: m for m in MODELS}
-    runs = {}
+    runs, checked = {}, {}
     bad = total = 0
     rng = random.Random(7)
     for name in rng.sample(files, min(n, len(files))):
         (_, _, size), heads = decode(inflate(open(f'{outdir}/{name}', 'rb').read()))
         for h in heads:
             model = by_model[h['model']]
+            # An optional section is re-read in the first OPTIONAL_CHECKS sampled units only: each point costs a read of
+            # a large chunk, and four optional models in all sixty units took the gate from 10 to 45 minutes (2026-12-27).
+            if getattr(model, 'optional', False):
+                checked[model.id] = checked.get(model.id, 0) + 1
+                if checked[model.id] > OPTIONAL_CHECKS:
+                    continue
             if (model.id, h['ref']) not in runs:
                 runs[model.id, h['ref']] = run_at(model, h['ref'])
             run, ref, valid = runs[model.id, h['ref']]
