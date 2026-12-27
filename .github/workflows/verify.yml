@@ -35,10 +35,18 @@ jobs:
       - run: python3 verify.py selftest
       - name: The far end kept so far
         # Runs from +204 h on, saved by this job each day (the bucket keeps eight days of runs, a forecast reaches 15).
+        # Only the runs this day pairs with are fetched: those 8 to 16 days before it. The store itself is kept
+        # and grows (Henrik 2026-12-27: a history that may grow), so stations added later can be paired too.
+        env:
+          DAY: ${{ inputs.day }}
         run: |
+          case "$DAY" in ""|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "::error::day must be YYYY-MM-DD"; exit 1;; esac
+          day=${DAY:-$(date -u -d yesterday +%F)}
           mkdir -p data/far
-          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors "s3://$FYR_BUCKET/verify/far" data/far
-          find data/far -name '*.npz' | wc -l
+          args=(--exclude "*")
+          for back in $(seq 8 16); do args+=(--include "*/$(date -u -d "$day -$back days" +%Y%m%d)*"); done
+          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors "s3://$FYR_BUCKET/verify/far" data/far "${args[@]}"
+          echo "fetched $(find data/far -name '*.npz' | wc -l) kept runs"
       - name: Keep the far end of yesterday's runs
         env:
           DAY: ${{ inputs.day }}
@@ -48,17 +56,6 @@ jobs:
           python3 -u verify.py far data/far $DAY
           aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors data/far "s3://$FYR_BUCKET/verify/far" \
             --content-type application/octet-stream --cache-control "private, no-store"
-          # A run older than 17 days pairs with nothing more: it goes, by name (never a sync that deletes, so two
-          # runs of this job side by side cannot remove each other's files).
-          limit=$(date -u -d '17 days ago' +%Y%m%d%H)
-          for path in data/far/*/*.npz; do
-            [ -e "$path" ] || continue
-            name=$(basename "$path" .npz)
-            if [ "$name" \< "$limit" ]; then
-              aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto rm --only-show-errors "s3://$FYR_BUCKET/verify/far/$(basename "$(dirname "$path")")/$name.npz"
-              rm "$path"
-            fi
-          done
       - name: Pair
         env:
           DAY: ${{ inputs.day }}
