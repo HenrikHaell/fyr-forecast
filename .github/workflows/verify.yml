@@ -5,7 +5,8 @@ name: verify
 # models did; nothing here is shown in the app. Not part of the forecast build: a failure here stops no forecast.
 on:
   schedule:
-    - cron: "40 4 * * *"
+    - cron: "40 4 * * *"          # yesterday, whole: its four hours with every lead, and the far end of its runs
+    - cron: "40 2,8,14,20 * * *"  # the two latest hours, for the points the app reads
   workflow_dispatch:
     inputs:
       day:
@@ -33,7 +34,15 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - run: python3 verify.py selftest
+      - name: The latest hours
+        # Every sixth hour: the two latest of 00, 06, 12 and 18 UTC that are two hours old, so the app's points are
+        # at most about eight hours behind. The daily run reads the same hours again with every lead.
+        if: github.event.schedule == '40 2,8,14,20 * * *'
+        env:
+          VERIFY_WHOLE_FILES: "1"
+        run: python3 -u verify.py recent data/pairs
       - name: The far end kept so far
+        if: github.event.schedule != '40 2,8,14,20 * * *'
         # Runs from +204 h on, saved by this job each day (the bucket keeps eight days of runs, a forecast reaches 15).
         # Only the runs this day pairs with are fetched: those 8 to 16 days before it. The store itself is kept
         # and grows (Henrik 2026-12-27: a history that may grow), so stations added later can be paired too.
@@ -48,6 +57,7 @@ jobs:
           aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors "s3://$FYR_BUCKET/verify/far" data/far "${args[@]}"
           echo "fetched $(find data/far -name '*.npz' | wc -l) kept runs"
       - name: Keep the far end of yesterday's runs
+        if: github.event.schedule != '40 2,8,14,20 * * *'
         env:
           DAY: ${{ inputs.day }}
           VERIFY_WHOLE_FILES: "1"
@@ -57,6 +67,7 @@ jobs:
           aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors data/far "s3://$FYR_BUCKET/verify/far" \
             --content-type application/octet-stream --cache-control "private, no-store"
       - name: Pair
+        if: github.event.schedule != '40 2,8,14,20 * * *'
         env:
           DAY: ${{ inputs.day }}
           VERIFY_WHOLE_FILES: "1"
@@ -71,3 +82,14 @@ jobs:
           aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors data/pairs "s3://$FYR_BUCKET/verify/pairs" \
             --content-type application/gzip --cache-control "private, no-store"
           echo "kept $(find data/pairs -name '*.csv.gz' | wc -l) files"
+      - name: Points for the app
+        # The one thing handed out: the latest hour's buoys, stations and ships with what was measured and what each
+        # model said, and a fixed platform's week. Built from the last eight days of pairs; a ship has no name.
+        # Under forecast/v1/, which the Worker serves; the forecast's upload only removes ten-digit run folders.
+        run: |
+          args=(--exclude "*")
+          for back in $(seq 0 8); do args+=(--include "*$(date -u -d "-$back days" +%F)T*"); done
+          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto sync --only-show-errors "s3://$FYR_BUCKET/verify/pairs" data/pairs "${args[@]}"
+          python3 -u verify.py points data/pairs data/points.json
+          aws s3 --endpoint-url "$FYR_S3_ENDPOINT" --region auto cp --only-show-errors data/points.json "s3://$FYR_BUCKET/forecast/v1/obs/points.json" \
+            --content-type application/json --cache-control "public, max-age=900"

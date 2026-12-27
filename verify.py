@@ -19,6 +19,13 @@ wind), so the pairs can later be read by how unsure the forecast itself was, not
 
     verify.py pairs OUTDIR [YYYY-MM-DD] [FARDIR]   the day's four files (yesterday when no day is given)
     verify.py far FARDIR [YYYY-MM-DD]              the far end of that day's two runs (yesterday when no day is given)
+    verify.py recent OUTDIR [FARDIR]               the two latest hours of 00, 06, 12, 18 UTC that are two hours old
+    verify.py points PAIRSDIR OUT.json             what the app may read, from the pairs kept so far
+
+`points` is the one thing made for the app (Henrik 2026-12-27: buoys and ships on the chart, with how the models
+did): the latest hour's platforms with what was measured and what each model said at its shortest lead, and for a
+fixed platform how far each model's day-old forecast was from it over the last week, with the count. The pairs
+themselves stay private; a ship carries no name.
 """
 import csv, gzip, io, json, os, sys, time, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
@@ -123,8 +130,8 @@ def east_north(names, a, b):
         return -a * np.sin(r), -a * np.cos(r)
     return a, b
 
-def pairs(outdir, day, fardir=None):
-    valids = [day + timedelta(hours=h) for h in (0, 6, 12, 18)]
+def pairs(outdir, day, fardir=None, valids=None):
+    valids = valids or [day + timedelta(hours=h) for h in (0, 6, 12, 18)]
     obs = {t: observations(t) for t in valids}
     for t in valids:
         log(f'{t:%Y-%m-%d %H}Z: {len(obs[t])} platforms with wind')
@@ -188,6 +195,103 @@ def pairs(outdir, day, fardir=None):
     print(f'wrote {len(written)} files: ' + ', '.join(written))
     if not written:
         raise SystemExit('nothing to write: no observations or no model run for the day')
+
+def recent(now):
+    """The two latest hours of 00, 06, 12 and 18 UTC that are at least two hours old (the feed is about that late)."""
+    t = (now - timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    t = t.replace(hour=t.hour - t.hour % 6)
+    return [t - timedelta(hours=6), t]
+
+KINDS = {'MOORED BUOYS': 'buoy', 'MOORED BUOYS (GENERIC)': 'buoy', 'TROPICAL MOORED BUOYS': 'buoy', 'WEATHER BUOYS': 'buoy',
+         'C-MAN WEATHER STATIONS': 'station', 'TIDE GAUGE STATIONS (GENERIC)': 'station',
+         'SHORE AND BOTTOM STATIONS (GENERIC)': 'station',
+         'VOLUNTEER OBSERVING SHIPS': 'ship', 'VOLUNTEER OBSERVING SHIPS (GENERIC)': 'ship', 'SHIPS (GENERIC)': 'ship',
+         'SHIPS': 'ship'}                             # drifting buoys and the odd types are left out (ADR-177)
+WEEK_LEADS = (18, 24, 30)                             # "a day before": the 00 and 12 UTC runs give one of these
+
+def read_pairs(path):
+    """A pairs file as [(platform, type, lat, lon, minutes, m/s, from or None, {(model, lead): (east, north)})]."""
+    with gzip.open(path, 'rt', encoding='utf-8', newline='') as f:
+        rows = list(csv.reader(f))
+    head, out = rows[0], []
+    cols = {}
+    for i, name in enumerate(head):
+        if name.endswith('_e'):
+            model, lead = name[:-2].rsplit('_', 1)
+            cols[model, int(lead)] = i
+    for r in rows[1:]:
+        try:
+            values = {k: (int(r[i]) / 10, int(r[i + 1]) / 10) for k, i in cols.items() if r[i] != '' and r[i + 1] != ''}
+            out.append((r[0], r[1], float(r[3]), float(r[4]), int(float(r[5])), float(r[6]),
+                        int(float(r[7])) if r[7] != '' else None, values))
+        except (ValueError, IndexError):
+            continue
+    return out
+
+def speed_from(east, north):
+    """m/s to one decimal and the whole degree the wind comes from."""
+    speed = (east * east + north * north) ** 0.5
+    return round(speed, 1), round(np.degrees(np.arctan2(-east, -north)) % 360) % 360
+
+def points(pairsdir, out, now=None, days=7):
+    """Write the app's file from the pairs kept in `pairsdir` (YYYY/MM/<valid>.csv.gz)."""
+    import glob
+    files = sorted(glob.glob(f'{pairsdir}/*/*/*.csv.gz'))
+    if not files:
+        raise SystemExit('points: no pairs to read')
+    stamp_of = lambda path: datetime.strptime(os.path.basename(path)[:13], '%Y-%m-%dT%H').replace(tzinfo=timezone.utc)
+    latest = stamp_of(files[-1])
+    week = {}                                         # platform -> model -> [n, sum |speed error|, sum error]
+    for path in files:
+        if not timedelta(0) <= latest - stamp_of(path) <= timedelta(days=days):
+            continue
+        for code, kind, _, _, _, speed, _, values in read_pairs(path):
+            if KINDS.get(kind) in (None, 'ship'):
+                continue
+            for model in {m for m, _ in values}:
+                lead = next((h for h in WEEK_LEADS if (model, h) in values), None)
+                if lead is None or model == 'spread':
+                    continue
+                e, n = values[model, lead]
+                acc = week.setdefault(code, {}).setdefault(model, [0, 0.0, 0.0])
+                d = (e * e + n * n) ** 0.5 - speed
+                acc[0] += 1; acc[1] += abs(d); acc[2] += d
+    rows, models = [], []
+    for code, kind, lat, lon, minutes, speed, direction, values in read_pairs(files[-1]):
+        k = KINDS.get(kind)
+        if k is None:
+            continue
+        said = {}
+        for model in sorted({m for m, _ in values} - {'spread'}):
+            lead = min(h for m, h in values if m == model)
+            ms, deg = speed_from(*values[model, lead])
+            said[model] = [lead, ms, int(deg)]
+            if model not in models:
+                models.append(model)
+        if not said:
+            continue
+        row = {'k': k, 'lat': round(lat, 3), 'lon': round(lon, 3), 'min': minutes, 'ms': round(speed, 1), 'm': said}
+        if direction is not None:
+            row['from'] = direction
+        if k != 'ship':
+            row['id'] = code
+            w = {m: [a[0], round(a[1] / a[0], 1), round(a[2] / a[0], 1)] for m, a in week.get(code, {}).items() if a[0] >= 8}
+            if w:
+                row['w'] = w
+        rows.append(row)
+    order = [m for m, _, _ in MODELS if m in models]
+    doc = {'version': 1, 'valid': f'{latest:%Y-%m-%dT%H:%M:%SZ}',
+           'generatedAt': f'{(now or datetime.now(timezone.utc)):%Y-%m-%dT%H:%M:%SZ}',
+           'source': 'Observations: NOAA OSMC (WMO GTS)', 'models': order, 'weekDays': days, 'points': rows}
+    os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
+    with open(out + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(doc, f, separators=(',', ':'))
+    os.replace(out + '.tmp', out)
+    kinds = {}
+    for r in rows:
+        kinds[r['k']] = kinds.get(r['k'], 0) + 1
+    print(f'points: {len(rows)} at {latest:%Y-%m-%d %H}Z {kinds}, {sum("w" in r for r in rows)} with a week behind, '
+          f'{os.path.getsize(out) / 1e3:.0f} kB')
 
 def far_path(fardir, key, ref):
     return f'{fardir}/{key}/{ref:%Y%m%d%H}.npz'
@@ -319,6 +423,27 @@ def selftest():
         assert rel == '2026/12/2026-12-27T06.csv.gz', rel
         assert lines[0].endswith('ifs_018_e,ifs_018_n,gfs_006_e,gfs_006_n'), lines[0]
         assert lines[1] == 'A,MOORED BUOYS,X,57.500,11.500,10,9.0,280,-13,20,30,', lines[1]
+        # What the app reads: the latest file's platforms, a ship without a name, a drifter left out, the week
+        # behind a fixed platform only with eight pairs or more.
+        t0 = datetime(2026, 12, 20, 0, tzinfo=timezone.utc)
+        for i in range(9):
+            tv = t0 + timedelta(hours=12 * i)
+            ob = {'B1': ('MOORED BUOYS', 'X', 57.5, 11.5, 0.0, 10.0, 270.0), 'S1': ('SHIPS (GENERIC)', 'X', 40.0, -30.0, 5.0, 8.0, None),
+                  'D1': ('DRIFTING BUOYS', 'X', 1.0, 1.0, 0.0, 3.0, 10.0)}
+            cols = {('ifs', 12): (np.array([12.0, 6.0, 1.0]), np.array([0.0, 0.0, 0.0])),
+                    ('ifs', 24): (np.array([13.0, 6.0, 1.0]), np.array([0.0, 0.0, 0.0])),
+                    ('spread', 12): (np.array([1.0, 1.0, 1.0]), np.array([1.0, 1.0, 1.0]))}
+            write(f'{d}/pp', tv, sorted(ob), ob, cols)
+        points(f'{d}/pp', f'{d}/points.json', now=t0, days=7)
+        doc = json.load(open(f'{d}/points.json'))
+        assert doc['valid'] == '2026-12-24T00:00:00Z' and doc['models'] == ['ifs'], doc['valid']
+        by = {r.get('id', r['k']): r for r in doc['points']}
+        assert set(by) == {'B1', 'ship'}, set(by)
+        assert by['B1']['m']['ifs'] == [12, 12.0, 270] and by['B1']['w']['ifs'] == [9, 3.0, 3.0], by['B1']
+        assert 'w' not in by['ship'] and 'from' not in by['ship'] and by['ship']['min'] == 5, by['ship']
+        now = datetime(2026, 12, 27, 13, 12, tzinfo=timezone.utc)
+        assert recent(now) == [datetime(2026, 12, 27, 0, tzinfo=timezone.utc), datetime(2026, 12, 27, 6, tzinfo=timezone.utc)]
+        assert recent(now.replace(hour=14, minute=0))[1].hour == 12 and recent(now.replace(hour=1))[1].day == 26
         # The far end: kept on whole degrees in half m/s, read back at the nearest degree, a hole stays a hole.
         east = np.full((181, 360), 3.3, np.float32); north = np.full((181, 360), -70.0, np.float32)
         east[147, 192] = np.nan                                                     # 57 N, 12 E
@@ -343,6 +468,11 @@ if __name__ == '__main__':
         else:
             day = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         pairs(sys.argv[2], day, sys.argv[4] if len(sys.argv) >= 5 else None)
+    elif sys.argv[1:2] == ['recent'] and len(sys.argv) >= 3:
+        valids = recent(datetime.now(timezone.utc))
+        pairs(sys.argv[2], valids[0], sys.argv[3] if len(sys.argv) >= 4 else None, valids=valids)
+    elif sys.argv[1:2] == ['points'] and len(sys.argv) >= 4:
+        points(sys.argv[2], sys.argv[3])
     elif sys.argv[1:2] == ['far'] and len(sys.argv) >= 3:
         if len(sys.argv) >= 4:
             day = datetime.strptime(sys.argv[3], '%Y-%m-%d').replace(tzinfo=timezone.utc)
