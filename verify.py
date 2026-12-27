@@ -242,9 +242,11 @@ def points(pairsdir, out, now=None, days=7):
     stamp_of = lambda path: datetime.strptime(os.path.basename(path)[:13], '%Y-%m-%dT%H').replace(tzinfo=timezone.utc)
     latest = stamp_of(files[-1])
     week = {}                                         # platform -> model -> [n, sum |speed error|, sum error]
+    first = latest
     for path in files:
         if not timedelta(0) <= latest - stamp_of(path) <= timedelta(days=days):
             continue
+        first = min(first, stamp_of(path))
         for code, kind, _, _, _, speed, _, values in read_pairs(path):
             if KINDS.get(kind) in (None, 'ship'):
                 continue
@@ -270,7 +272,7 @@ def points(pairsdir, out, now=None, days=7):
                 models.append(model)
         if not said:
             continue
-        row = {'k': k, 'lat': round(lat, 3), 'lon': round(lon, 3), 'min': minutes, 'ms': round(speed, 1), 'm': said}
+        row = {'k': k, 't': kind, 'lat': round(lat, 3), 'lon': round(lon, 3), 'min': minutes, 'ms': round(speed, 1), 'm': said}
         if direction is not None:
             row['from'] = direction
         if k != 'ship':
@@ -282,7 +284,9 @@ def points(pairsdir, out, now=None, days=7):
     order = [m for m, _, _ in MODELS if m in models]
     doc = {'version': 1, 'valid': f'{latest:%Y-%m-%dT%H:%M:%SZ}',
            'generatedAt': f'{(now or datetime.now(timezone.utc)):%Y-%m-%dT%H:%M:%SZ}',
-           'source': 'Observations: NOAA OSMC (WMO GTS)', 'models': order, 'weekDays': days, 'points': rows}
+           'source': 'Observations: NOAA OSMC (WMO GTS)', 'models': order, 'weekDays': days,
+           'weekFrom': f'{first:%Y-%m-%dT%H:%M:%SZ}', 'weekTo': f'{latest:%Y-%m-%dT%H:%M:%SZ}',
+           'weekLeadHours': [WEEK_LEADS[0], WEEK_LEADS[-1]], 'heights': None, 'points': rows}
     os.makedirs(os.path.dirname(out) or '.', exist_ok=True)
     with open(out + '.tmp', 'w', encoding='utf-8') as f:
         json.dump(doc, f, separators=(',', ':'))
@@ -437,9 +441,10 @@ def selftest():
         points(f'{d}/pp', f'{d}/points.json', now=t0, days=7)
         doc = json.load(open(f'{d}/points.json'))
         assert doc['valid'] == '2026-12-24T00:00:00Z' and doc['models'] == ['ifs'], doc['valid']
+        assert doc['weekFrom'] == '2026-12-20T00:00:00Z' and doc['weekTo'] == doc['valid'] and doc['weekLeadHours'] == [18, 30]
         by = {r.get('id', r['k']): r for r in doc['points']}
         assert set(by) == {'B1', 'ship'}, set(by)
-        assert by['B1']['m']['ifs'] == [12, 12.0, 270] and by['B1']['w']['ifs'] == [9, 3.0, 3.0], by['B1']
+        assert by['B1']['t'] == 'MOORED BUOYS' and by['B1']['m']['ifs'] == [12, 12.0, 270] and by['B1']['w']['ifs'] == [9, 3.0, 3.0], by['B1']
         assert 'w' not in by['ship'] and 'from' not in by['ship'] and by['ship']['min'] == 5, by['ship']
         now = datetime(2026, 12, 27, 13, 12, tzinfo=timezone.utc)
         assert recent(now) == [datetime(2026, 12, 27, 0, tzinfo=timezone.utc), datetime(2026, 12, 27, 6, tzinfo=timezone.utc)]
