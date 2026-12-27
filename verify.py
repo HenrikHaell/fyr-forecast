@@ -10,7 +10,15 @@ that is left for the reading of the pairs (the platform's type is kept), never c
 Models: the runs of 00 and 12 UTC that existed BEFORE the valid time (a lead of at least 6 hours), read from
 Open-Meteo's open bucket, which keeps about eight days of runs. Never an analysis, never a newer run.
 
-    verify.py pairs OUTDIR [YYYY-MM-DD]      the day's four files (yesterday when no day is given)
+Past eight days the bucket has no run left, so the far end is kept by us (Henrik 2026-12-27: show how the forecast
+did at 10, 12 and 15 days too): every day `far` saves yesterday's 00 and 12 UTC runs from +204 h to their end, every
+twelfth hour, on a one-degree grid, and `pairs` reads those files for the leads the bucket no longer has.
+
+The ensemble's spread rides along as `spread` (NOAA HGEFS: the standard deviation of its members' east and north
+wind), so the pairs can later be read by how unsure the forecast itself was, not only by how old it was.
+
+    verify.py pairs OUTDIR [YYYY-MM-DD] [FARDIR]   the day's four files (yesterday when no day is given)
+    verify.py far FARDIR [YYYY-MM-DD]              the far end of that day's two runs (yesterday when no day is given)
 """
 import csv, gzip, io, json, os, sys, time, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
@@ -21,8 +29,12 @@ OSMC = 'https://osmc.noaa.gov/erddap/tabledap/OSMC_30day.csv'
 UV = ['wind_u_component_10m', 'wind_v_component_10m']
 SD = ['wind_speed_10m', 'wind_direction_10m']
 # key, the bucket's name, its wind variables. ECMWF IFS is read on its regular quarter-degree product.
+SPREAD = ['wind_u_component_10m_spread', 'wind_v_component_10m_spread']
 MODELS = [('ifs', 'ecmwf_ifs025', UV), ('gfs', 'ncep_gfs013', UV), ('aifs', 'ecmwf_aifs025_single', UV),
-          ('gem', 'cmc_gem_gdps_15km', SD), ('arpege', 'meteofrance_arpege_world025', UV)]
+          ('gem', 'cmc_gem_gdps_15km', SD), ('arpege', 'meteofrance_arpege_world025', UV),
+          ('spread', 'ncep_hgefs025_ensemble_mean', SPREAD)]
+FAR_FROM, FAR_EVERY, FAR_TO = 204, 12, 360                          # hours: the leads kept by `far`
+FAR_MODELS = ('ifs', 'gfs', 'aifs', 'gem')                          # the ones that reach past eight days
 MAX_LEAD = int(os.environ.get('VERIFY_MAX_LEAD', '192'))            # hours
 WHOLE_FILES = os.environ.get('VERIFY_WHOLE_FILES') == '1'           # on a runner near the bucket
 T0 = time.time()
@@ -111,7 +123,7 @@ def east_north(names, a, b):
         return -a * np.sin(r), -a * np.cos(r)
     return a, b
 
-def pairs(outdir, day):
+def pairs(outdir, day, fardir=None):
     valids = [day + timedelta(hours=h) for h in (0, 6, 12, 18)]
     obs = {t: observations(t) for t in valids}
     for t in valids:
@@ -158,7 +170,16 @@ def pairs(outdir, day):
             for (t, lead), (a, b) in zip(times, parts):
                 columns[t][key, lead] = east_north(names, a, b)
                 got += 1
-        log(f'{key}: {got} of {sum(len(v) for v in wanted.values())} run and hour pairs read')
+        if fardir and key in FAR_MODELS:
+            for t in valids:
+                if t.hour % 12 or not order[t]:
+                    continue
+                for lead in range(FAR_FROM, FAR_TO + 1, FAR_EVERY):
+                    kept = far_read(fardir, key, t - timedelta(hours=lead), lead)
+                    if kept is not None:
+                        columns[t][key, lead] = far_at(kept, *place[t])
+                        got += 1
+        log(f'{key}: {got} run and hour pairs read')
     written = []
     for t in valids:
         if not order[t] or not columns[t]:
@@ -167,6 +188,84 @@ def pairs(outdir, day):
     print(f'wrote {len(written)} files: ' + ', '.join(written))
     if not written:
         raise SystemExit('nothing to write: no observations or no model run for the day')
+
+def far_path(fardir, key, ref):
+    return f'{fardir}/{key}/{ref:%Y%m%d%H}.npz'
+
+def far_grid(east, north):
+    """A whole-world field on the one-degree grid `far` keeps: rows 90 S to 90 N, columns 180 W to 179 E, half m/s
+    as int8 (-128 where the model has no value)."""
+    def pack(a):
+        q = np.round(np.clip(a, -63, 63) * 2)
+        return np.where(np.isfinite(a), q, -128).astype(np.int8)
+    return pack(east), pack(north)
+
+def far_at(kept, lats, lons):
+    """The kept field's east and north wind at places: the nearest whole degree, NaN where nothing was kept."""
+    east, north = kept
+    rows = np.clip(np.round(lats + 90).astype(int), 0, 180)
+    cols = np.round(lons + 180).astype(int) % 360
+    def unpack(a):
+        v = a[rows, cols].astype(np.float32)
+        return np.where(v == -128, np.nan, v / 2)
+    return unpack(east), unpack(north)
+
+def far_read(fardir, key, ref, lead):
+    path = far_path(fardir, key, ref)
+    if not os.path.exists(path):
+        return None
+    with np.load(path) as z:
+        leads = list(z['leads'])
+        if lead not in leads:
+            return None
+        i = leads.index(lead)
+        return z['east'][i], z['north'][i]
+
+def far(fardir, day):
+    """Save the far end of the day's 00 and 12 UTC runs: FARDIR/<model>/<run>.npz with `leads`, `east`, `north`."""
+    lats, lons = np.meshgrid(np.arange(-90.0, 91.0), np.arange(-180.0, 180.0), indexing='ij')
+    saved = 0
+    for key, name, names in MODELS:
+        if key not in FAR_MODELS:
+            continue
+        class M: pass
+        M.name = name
+        for ref in (day, day + timedelta(hours=12)):
+            path = far_path(fardir, key, ref)
+            if os.path.exists(path):
+                continue
+            try:
+                run, _, steps = om.run_at(M, ref.timestamp())
+                have = {v.replace(':', '').replace('Z', '') for v in steps}
+                leads = [h for h in range(FAR_FROM, FAR_TO + 1, FAR_EVERY) if stamp(ref + timedelta(hours=h)) in have]
+                if not leads:
+                    log('far: no step past', FAR_FROM, 'h in', key, f'{ref:%m-%d %H}Z')
+                    continue
+                first = stamp(ref + timedelta(hours=leads[0]))
+                if name == 'ncep_gfs013':
+                    shape, index = (om.GFS.ny, om.GFS.nx), om.GFS.index
+                else:
+                    shape = shape_of(run, first, names[0])
+                    index = regular(*shape)
+                rows, cols = index(lats.ravel(), lons.ravel())
+                def coarse(values, i):
+                    a, b = (values[n][rows, cols].astype(np.float32).reshape(lats.shape) for n in names)
+                    return far_grid(*east_north(names, a, b))
+                read = om.fetch_steps_local if WHOLE_FILES else om.fetch_steps
+                parts = read(run, [stamp(ref + timedelta(hours=h)) for h in leads], names,
+                             (slice(0, shape[0]), slice(0, shape[1])), shape, coarse, parallel=4 if WHOLE_FILES else 2)
+            except BaseException as e:
+                if isinstance(e, KeyboardInterrupt):
+                    raise
+                log('far: skipped', key, f'{ref:%m-%d %H}Z', repr(e)[:120])
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            np.savez_compressed(path + '.tmp.npz', leads=np.array(leads, np.int16),
+                                east=np.stack([p[0] for p in parts]), north=np.stack([p[1] for p in parts]))
+            os.replace(path + '.tmp.npz', path)
+            saved += 1
+            log(f'far: {key} {ref:%m-%d %H}Z, {len(leads)} leads to +{leads[-1]} h, {os.path.getsize(path) / 1e6:.1f} MB')
+    print(f'far: saved {saved} runs')
 
 def write(outdir, valid, order, obs, columns):
     """OUTDIR/YYYY/MM/<valid>.csv.gz: a row a platform. Model winds as east and north parts in tenths of m/s, empty
@@ -220,6 +319,19 @@ def selftest():
         assert rel == '2026/12/2026-12-27T06.csv.gz', rel
         assert lines[0].endswith('ifs_018_e,ifs_018_n,gfs_006_e,gfs_006_n'), lines[0]
         assert lines[1] == 'A,MOORED BUOYS,X,57.500,11.500,10,9.0,280,-13,20,30,', lines[1]
+        # The far end: kept on whole degrees in half m/s, read back at the nearest degree, a hole stays a hole.
+        east = np.full((181, 360), 3.3, np.float32); north = np.full((181, 360), -70.0, np.float32)
+        east[147, 192] = np.nan                                                     # 57 N, 12 E
+        ref = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
+        os.makedirs(f'{d}/far/gfs')
+        qe, qn = far_grid(east, north)
+        np.savez_compressed(far_path(f'{d}/far', 'gfs', ref) + '.tmp.npz', leads=np.array([204, 300], np.int16),
+                            east=np.stack([qe, qe]), north=np.stack([qn, qn]))
+        os.replace(far_path(f'{d}/far', 'gfs', ref) + '.tmp.npz', far_path(f'{d}/far', 'gfs', ref))
+        kept = far_read(f'{d}/far', 'gfs', ref, 300)
+        e2, n2 = far_at(kept, np.array([57.4, -33.6]), np.array([11.6, 179.6]))
+        assert np.isnan(e2[0]) and abs(e2[1] - 3.5) < 1e-6 and abs(n2[1] + 63) < 1e-6, (e2, n2)   # clipped at 63 m/s
+        assert far_read(f'{d}/far', 'gfs', ref, 216) is None and far_read(f'{d}/far', 'ifs', ref, 300) is None
     print('FYR_VERIFY_SELFTEST_OK')
 
 if __name__ == '__main__':
@@ -230,6 +342,12 @@ if __name__ == '__main__':
             day = datetime.strptime(sys.argv[3], '%Y-%m-%d').replace(tzinfo=timezone.utc)
         else:
             day = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        pairs(sys.argv[2], day)
+        pairs(sys.argv[2], day, sys.argv[4] if len(sys.argv) >= 5 else None)
+    elif sys.argv[1:2] == ['far'] and len(sys.argv) >= 3:
+        if len(sys.argv) >= 4:
+            day = datetime.strptime(sys.argv[3], '%Y-%m-%d').replace(tzinfo=timezone.utc)
+        else:
+            day = (datetime.now(timezone.utc) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        far(sys.argv[2], day)
     else:
         sys.exit(__doc__)
