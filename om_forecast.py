@@ -258,6 +258,41 @@ class ARPEGE:
         return np.clip(j, 0, cls.ny - 1), i
 
 # GEM and ARPEGE only with FYR_TRIAL_MODELS=1: a local trial, never in a published build until their licences are read.
+# The catalogue the index carries (Fyr ADR-176): what the app needs to show a model it was not built knowing: a name,
+# who runs it, its kind, grid, step and the credit its licence asks for. kind: 'global', 'regional', 'ai' (a
+# machine-learned model), 'range' (an ensemble's spread, never a line of its own) or 'sea' (waves, no wind).
+# The area is measured in the build: the box of the units that carry the model. A model is listed only when this
+# run carries it.
+CATALOG = {
+    'metno_nordic_pp': dict(title='MET Nordic', by='MET Norway', kind='regional', gridKm=1, stepHours=1, credit='MET Norway'),
+    'ecmwf_ifs': dict(title='ECMWF IFS', by='ECMWF', kind='global', gridKm=9, stepHours=6, credit='ECMWF'),
+    'ecmwf_wam': dict(title='ECMWF WAM', by='ECMWF', kind='sea', gridKm=9, stepHours=6, credit='ECMWF'),
+    'ncep_gfs013': dict(title='GFS', by='NOAA', kind='global', gridKm=13, stepHours=3, credit=None),
+    'ncep_hgefs025_ensemble_mean': dict(title='HGEFS', by='NOAA', kind='range', gridKm=28, stepHours=6, credit=None),
+    'ecmwf_aifs025_single': dict(title='ECMWF AIFS', by='ECMWF', kind='ai', gridKm=28, stepHours=6, credit='ECMWF'),
+    'cmc_gem_gdps_15km': dict(title='GEM', by='ECCC', kind='global', gridKm=15, stepHours=3,
+                              credit='Data Source: Environment and Climate Change Canada'),
+    'meteofrance_arpege_world025': dict(title='ARPEGE', by='M\u00e9t\u00e9o-France', kind='global', gridKm=25, stepHours=3,
+                                        credit='M\u00e9t\u00e9o-France', creditWithRun=True),
+}
+
+def catalog(runs, sections):
+    """The models this run carries, in the order of their ids, each with the box of its units and its reach."""
+    box = {}
+    for (lat, lon, size), secs in sections.items():
+        for model, _ref, steps, *_ in secs:
+            s, w, n, e, last = box.get(model.name, (90, 180, -90, -180, 0))
+            box[model.name] = (min(s, lat), min(w, lon), max(n, lat + size), max(e, lon + size), max(last, steps[-1][0]))
+    out = []
+    for model in sorted(MODELS, key=lambda m: m.id):
+        if model.name not in runs or model.name not in box:
+            continue
+        s, w, n, e, last = box[model.name]
+        whole = (e - w) >= 355
+        out.append({'id': model.id, 'key': model.name, **CATALOG[model.name], 'fields': model.fields, 'hours': int(last),
+                    'area': None if whole else [int(s), int(w), int(n), int(e)]})
+    return out
+
 MODELS = [Nordic, IFS, WAM, GFS, Spread, AIFS] + ([GEM, ARPEGE] if os.environ.get('FYR_TRIAL_MODELS') == '1' else [])
 
 # MARK: quantisation
@@ -580,8 +615,10 @@ def build(outdir, units):
              'tileSize': TILE, 'cells': sorted(written['cells']), 'tiles': sorted(written['tiles']),
              'routingSize': ROUTE, 'routing': sorted(written['routing']),
              'routingFields': sorted({f for fields in ROUTE_FIELDS.values() for f in fields}),
+             'catalog': catalog(runs, sections),
              'bytes': int(sum(sizes)),
-             'attribution': 'Open-Meteo.com (CC BY 4.0): ECMWF IFS and WAM, MET Norway MET Nordic, NOAA GFS and HGEFS, ECMWF AIFS'}
+             'attribution': 'Open-Meteo.com (CC BY 4.0): ECMWF IFS and WAM, MET Norway MET Nordic, NOAA GFS and HGEFS, ECMWF AIFS'
+                            + (', ECCC GEM, M\u00e9t\u00e9o-France ARPEGE' if os.environ.get('FYR_TRIAL_MODELS') == '1' else '')}
     with open(f'{outdir}/index.json.tmp', 'w') as fh:
         json.dump(index, fh, separators=(',', ':'))
     os.replace(f'{outdir}/index.json.tmp', f'{outdir}/index.json')
