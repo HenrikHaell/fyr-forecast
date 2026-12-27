@@ -49,3 +49,22 @@ jobs:
       - uses: actions/checkout@v4
       - run: echo "this runner's address $(curl -s -m 10 https://checkip.amazonaws.com || echo unknown)"
       - run: python3 watch.py website
+  observations:
+    # GitHub's own schedule fires late or not at all (ADR-153), so the hourly outside clock that starts this
+    # workflow also starts the pairing job: the latest hours at 02, 08, 14 and 20 UTC, yesterday whole at 04.
+    # Never part of the alarm: a failure here only leaves the observation file older.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$(date -u +%H)" in
+            02|08|14|20) gh workflow run verify.yml -R "$GITHUB_REPOSITORY" -f mode=latest ;;
+            04) gh workflow run verify.yml -R "$GITHUB_REPOSITORY" ;;
+            *) echo "not an hour for the pairing job" ;;
+          esac
