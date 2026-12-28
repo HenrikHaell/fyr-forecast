@@ -57,7 +57,8 @@ ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1
 # ADR-125: the Weather layer zoomed out over an ocean reads these tiles, and had no rain or thunder to show); pressure
 # since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean); gusts the
 # same evening (Fyr ADR-144: the gusts as a colour under the wind, zoomed out too).
-ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2], 5: [14], 6: [1, 2]}
+# GEM (7) and ARPEGE (8) since 2026-12-28: a chart zoomed out reads these tiles, and their wind was missing there.
+ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2], 5: [14], 6: [1, 2], 7: [1, 2], 8: [1, 2]}
 NONE = 255
 KN = 1.943844
 
