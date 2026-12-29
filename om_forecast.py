@@ -58,7 +58,8 @@ ROUTE, ROUTE_D, ROUTE_EVERY = 20, 1.0, 3        # routing tiles: 20 degrees at 1
 # since 2026-12-17 (Fyr ADR-143: the isobars over the wind, which matter most zoomed out over an ocean); gusts the
 # same evening (Fyr ADR-144: the gusts as a colour under the wind, zoomed out too).
 # GEM (7) and ARPEGE (8) since 2026-12-28: a chart zoomed out reads these tiles, and their wind was missing there.
-ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2], 5: [14], 6: [1, 2], 7: [1, 2], 8: [1, 2]}
+# GFS, GEM and ARPEGE with their own gusts (3): a passage planned on one is sailed on its own gusts (Henrik 2026-12-29); and each model's own pressure (4), so the isobars zoomed out are the same model's as zoomed in.
+ROUTE_FIELDS = {2: [1, 2, 3, 4, 5, 6, 11, 12], 3: [7, 8, 9], 4: [1, 2, 3, 4, 7, 8, 9], 5: [14], 6: [1, 2, 4], 7: [1, 2, 3, 4], 8: [1, 2, 3, 4]}
 NONE = 255
 KN = 1.943844
 
@@ -147,7 +148,7 @@ class GFS:
     """NOAA GFS on its 3072 x 1536 grid (row 0 = south, column 0 = 180 W), wind only, every third hour: the
     second model beside ECMWF. Public domain (U.S. Government work), read from Open-Meteo's bucket."""
     id, name, dlat, dlon, horizon, reach, every = 4, 'ncep_gfs013', 0.25, 0.25, 360, 360, 3
-    fields = [1, 2]
+    fields = [1, 2, 3, 4, 6, 7, 8, 9]            # 3, 4, 6 and the sea (7-9) from the same run's other files (GFS.more)
     nx, ny = 3072, 1536
     lat0, lat1 = -89.912125, 89.912125
 
@@ -193,6 +194,37 @@ class Spread:
     def values(v):
         return {14: np.hypot(v['wind_u_component_10m_spread'], v['wind_v_component_10m_spread'])}
 
+class GFSQuarter:
+    """The same GFS run's quarter-degree file (row 0 = 90 S, column 0 = 180 W): its gusts, pressure and CAPE, which
+    the 13 km file does not carry (Henrik 2026-12-29). Read into GFS's own section as `GFS.more`: a step or a whole
+    run that cannot be read leaves those fields without a value, never the section without its wind."""
+    name, nx, ny = 'ncep_gfs025', 1440, 721
+    fields = [3, 4, 6]
+    variables = ['wind_gusts_10m', 'pressure_msl', 'cape']
+
+    @classmethod
+    def index(cls, lat, lon):
+        j = np.round((np.asarray(lat) + 90) * 4).astype(int)
+        i = np.round((np.asarray(lon) + 180) * 4).astype(int) % cls.nx
+        return np.clip(j, 0, cls.ny - 1), i
+
+    @staticmethod
+    def values(v):
+        return {3: v['wind_gusts_10m'], 4: v['pressure_msl'], 6: v['cape']}     # hPa in the file (read 2026-12-29)
+
+class GFSWave:
+    """NOAA's wave model of the same GFS run (GFS-Wave, a quarter degree; row 0 = 90 S, column 0 = 180 W): the sea
+    that GFS's own wind raises, so a passage planned on GFS meets GFS's sea (Henrik 2026-12-29: wind, gusts and sea
+    from the same model). Public domain (U.S. Government work), read from Open-Meteo's bucket. Read into GFS's own
+    section; land and ice are no value, and a period under waves too low to have one is none, as for WAM."""
+    name, nx, ny = 'ncep_gfswave025', 1440, 721
+    fields = [7, 8, 9]
+    variables = ['wave_height', 'wave_direction', 'wave_period']
+    index = GFSQuarter.index
+    values = staticmethod(lambda v: WAM.values(v))
+
+GFS.more = [GFSQuarter, GFSWave]
+
 class AIFS:
     """ECMWF's AIFS (its machine-learned model, the single run) on a quarter-degree grid (row 0 = 90 S, column 0 =
     180 W), wind only, every sixth hour to 15 days, four runs a day: one more opinion beside IFS and GFS, for the
@@ -202,7 +234,7 @@ class AIFS:
     Optional, as the spread is: a run that is missing, unreadable or too old leaves the forecast without this
     section, never without the forecast."""
     id, name, dlat, dlon, horizon, reach = 6, 'ecmwf_aifs025_single', 0.25, 0.25, 360, 240
-    fields = [1, 2]
+    fields = [1, 2, 4]                           # its own pressure for the isobars (Henrik 2026-12-29); it has no gusts
     nx, ny = 1440, 721
     optional, max_age = True, 30                 # hours
 
@@ -212,8 +244,11 @@ class AIFS:
         i = np.round((np.asarray(lon) + 180) * 4).astype(int) % cls.nx
         return np.clip(j, 0, cls.ny - 1), i
 
-    variables = ['wind_u_component_10m', 'wind_v_component_10m']
-    values = staticmethod(GFS.values)
+    variables = ['wind_u_component_10m', 'wind_v_component_10m', 'pressure_msl']
+
+    @staticmethod
+    def values(v):
+        return {**GFS.values(v), 4: v['pressure_msl']}                       # hPa in the file (read 2026-12-29)
 
 class GEM:
     """Canada's global model (CMC GEM, the GDPS) on its 2400 x 1201 grid of 0.15 degree (row 0 = 90 S, column 0 =
@@ -223,7 +258,7 @@ class GEM:
 
     Optional, as the spread is. NOT PUBLISHED: a local trial until the licence text is read at its source."""
     id, name, dlat, dlon, horizon, reach, every = 7, 'cmc_gem_gdps_15km', 0.25, 0.25, 240, 200, 3
-    fields = [1, 2]
+    fields = [1, 2, 3, 4]                        # gusts and pressure of its own (Henrik 2026-12-29)
     nx, ny = 2400, 1201
     optional, max_age = True, 30                 # hours
 
@@ -233,11 +268,12 @@ class GEM:
         i = np.round((np.asarray(lon) + 180) / 0.15).astype(int) % cls.nx
         return np.clip(j, 0, cls.ny - 1), i
 
-    variables = ['wind_speed_10m', 'wind_direction_10m']
+    variables = ['wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl']
 
     @staticmethod
     def values(v):
-        return {1: v['wind_speed_10m'], 2: np.asarray(v['wind_direction_10m']) % 360}
+        return {1: v['wind_speed_10m'], 2: np.asarray(v['wind_direction_10m']) % 360, 3: v['wind_gusts_10m'],
+                4: v['pressure_msl']}                                        # hPa in the file (read 2026-12-29)
 
 class ARPEGE:
     """Meteo-France's global model (ARPEGE, the world product at a quarter degree; row 0 = 90 S, column 0 = 180 W),
@@ -246,11 +282,14 @@ class ARPEGE:
 
     Optional, as the spread is. NOT PUBLISHED: a local trial until the licence text is read at its source."""
     id, name, dlat, dlon, horizon, reach, every = 8, 'meteofrance_arpege_world025', 0.25, 0.25, 102, 90, 3
-    fields = [1, 2]
+    fields = [1, 2, 3, 4, 6]                     # gusts, pressure and CAPE of its own (Henrik 2026-12-29)
     nx, ny = 1440, 721
     optional, max_age = True, 30                 # hours
-    variables = ['wind_u_component_10m', 'wind_v_component_10m']
-    values = staticmethod(GFS.values)
+    variables = ['wind_u_component_10m', 'wind_v_component_10m', 'wind_gusts_10m', 'pressure_msl', 'cape']
+
+    @staticmethod
+    def values(v):
+        return {**GFS.values(v), 3: v['wind_gusts_10m'], 4: v['pressure_msl'], 6: v['cape']}   # hPa in the file
 
     @classmethod
     def index(cls, lat, lon):
@@ -552,15 +591,20 @@ def add_model(model, units, sections):
 
     done = [0]
 
+    more = getattr(model, 'more', [])
+    own = [f for f in model.fields if not any(f in m.fields for m in more)]
+
     def reduce(v, i):
         w = model.values(v)
-        for f in model.fields:
+        for f in own:
             out[f][:, i] = pick(w, f)
         done[0] += 1
         if done[0] % 12 == 0 or done[0] == len(steps):
             print(f'  {model.name}: {done[0]}/{len(steps)} steps, {time.time() - t0:.0f} s', flush=True)
 
     fetch_steps_local(run, [t for _, t in steps], names, sel, shape, reduce)
+    for second in more:
+        add_more(model, second, ref, steps, [grids[u] for u in used], out)
     at = 0
     for u in used:
         rows, cols, dlat, dlon = grids[u][:4]
@@ -578,6 +622,33 @@ def add_model(model, units, sections):
     print(f'{model.name}: run {ref:%Y-%m-%d %H}Z, {len(steps)} steps (to +{steps[-1][0]} h), {len(used)} units, '
           f'{npts} points, {time.time() - t0:.0f} s', flush=True)
     return ref
+
+def add_more(model, more, ref, steps, grids, out):
+    """The fields a model takes from a second file of the same run (GFS's gusts, pressure and CAPE): into `out` at the
+    model's own points and steps. Whatever cannot be read stays without a value (byte 255)."""
+    for f in more.fields:
+        out[f][:] = NONE
+    t0 = time.time()
+    try:
+        run, _, valid = run_at(more, int(ref.timestamp()))
+        stamp = dict(pick_steps(ref, valid, model.horizon, getattr(model, 'every', 1)))
+        cols = [i for i, (h, _) in enumerate(steps) if h in stamp]
+        J, I = more.index(np.concatenate([g[4] for g in grids]), np.concatenate([g[5] for g in grids]))
+        j0, j1, i0, i1 = J.min(), J.max() + 1, I.min(), I.max() + 1
+        jj, ii = J - j0, I - i0
+
+        def reduce(v, k):
+            w = more.values(v)
+            for f in more.fields:
+                out[f][:, cols[k]] = quantise(f, w[f][jj, ii])
+
+        fetch_steps_local(run, [stamp[steps[i][0]] for i in cols], more.variables, (slice(j0, j1), slice(i0, i1)),
+                          (j1 - j0, i1 - i0), reduce)
+        print(f'  {more.name}: {len(cols)} of {len(steps)} steps for fields {more.fields}, {time.time() - t0:.0f} s', flush=True)
+    except (SystemExit, Exception) as e:
+        for f in more.fields:
+            out[f][:] = NONE
+        print(f'SKIPPED {more.name} (fields {more.fields} of {model.name} left empty): {e!r}', flush=True)
 
 def build(outdir, units):
     """One FYRF per unit into OUTDIR/<run id>/, then OUTDIR/index.json. Returns the run id."""
@@ -721,7 +792,40 @@ def check(outdir, n):
             else:
                 k = int(model.index(np.array([plat]), np.array([plon]))[0])
                 vals = model.values(fetch(run, steps[s][1], model.variables, (slice(0, 1), slice(k, k + 1)), (1,)))
+            seconds = {}
             for f in h['fields']:
+                more = next((m for m in getattr(model, 'more', []) if f in m.fields), None)
+                if more is not None:
+                    # As an optional section: re-read in the first OPTIONAL_CHECKS sampled units only (each point is a
+                    # read of a large chunk of a file far away).
+                    if more.name not in seconds:
+                        checked[more.name] = checked.get(more.name, 0) + 1
+                    if checked[more.name] > OPTIONAL_CHECKS:
+                        seconds[more.name] = None
+                        continue
+                    second_vals = seconds.get(more.name)
+                    # From the same run's second file; a step it lacks is no value, as the build leaves it.
+                    if (more.name, h['ref']) not in runs:
+                        try:
+                            run2, _, valid2 = run_at(more, h['ref'])
+                            runs[more.name, h['ref']] = (run2, dict(pick_steps(ref, valid2, model.horizon, getattr(model, 'every', 1))))
+                        except (SystemExit, Exception):
+                            runs[more.name, h['ref']] = None
+                    second = runs[more.name, h['ref']]
+                    got = int(h['data'][f][p, s])
+                    if second is None or steps[s][0] not in second[1]:
+                        want = NONE
+                    else:
+                        j2, i2 = more.index(np.array([plat]), np.array([plon]))
+                        sel2 = (slice(int(j2[0]), int(j2[0]) + 1), slice(int(i2[0]), int(i2[0]) + 1))
+                        if second_vals is None:                                  # one read for the head's fields
+                            second_vals = seconds[more.name] = more.values(fetch(second[0], second[1][steps[s][0]], more.variables, sel2, (1,)))
+                        want = int(quantise(f, np.atleast_1d(second_vals[f]))[0])
+                    total += 1
+                    if want != got:
+                        bad += 1
+                        print(f'MISMATCH {name} {more.name} field {f} at {plat:.3f},{plon:.3f} +{steps[s][0]} h: {got} != {want}')
+                    continue
                 want = int(quantise(f, np.atleast_1d(vals[f]))[0])
                 if f == 5 and size == ROUTE:
                     # A routing tile's rain: the source's steps since the unit's step before, summed as the build sums.
