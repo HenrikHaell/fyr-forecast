@@ -316,6 +316,11 @@ CATALOG = {
                                         credit='M\u00e9t\u00e9o-France', creditWithRun=True),
 }
 
+# Fields a model's section carries without a single value in this run (a second file that could not be read): the
+# section keeps its layout, the catalogue does not say the field is there (Codex D14: the app showed a gust scale
+# for gusts that were all empty).
+EMPTY = {}
+
 def catalog(runs, sections):
     """The models this run carries, in the order of their ids, each with the box of its units and its reach."""
     box = {}
@@ -329,7 +334,8 @@ def catalog(runs, sections):
             continue
         s, w, n, e, last = box[model.name]
         whole = (e - w) >= 355
-        out.append({'id': model.id, 'key': model.name, **CATALOG[model.name], 'fields': model.fields, 'hours': int(last),
+        fields = [f for f in model.fields if f not in EMPTY.get(model.name, ())]
+        out.append({'id': model.id, 'key': model.name, **CATALOG[model.name], 'fields': fields, 'hours': int(last),
                     'area': None if whole else [int(s), int(w), int(n), int(e)]})
     return out
 
@@ -644,10 +650,13 @@ def add_more(model, more, ref, steps, grids, out):
 
         fetch_steps_local(run, [stamp[steps[i][0]] for i in cols], more.variables, (slice(j0, j1), slice(i0, i1)),
                           (j1 - j0, i1 - i0), reduce)
+        if not cols:
+            EMPTY.setdefault(model.name, set()).update(more.fields)
         print(f'  {more.name}: {len(cols)} of {len(steps)} steps for fields {more.fields}, {time.time() - t0:.0f} s', flush=True)
     except (SystemExit, Exception) as e:
         for f in more.fields:
             out[f][:] = NONE
+        EMPTY.setdefault(model.name, set()).update(more.fields)
         print(f'SKIPPED {more.name} (fields {more.fields} of {model.name} left empty): {e!r}', flush=True)
 
 def build(outdir, units):
