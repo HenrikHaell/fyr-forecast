@@ -126,8 +126,12 @@ def shape_of(run, step, name):
 def east_north(names, a, b):
     """The wind as east and north parts, m/s, from u and v or from speed and the direction it comes from."""
     if names is SD:
-        r = np.radians(b)
-        return -a * np.sin(r), -a * np.cos(r)
+        # A speed or direction outside what a wind can be is no wind: without this a negative speed came out as a
+        # wind from the other side and 999 degrees as some direction (Codex's review 2027-01-02, E).
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        ok = np.isfinite(a) & np.isfinite(b) & (a >= 0) & (a <= 100) & (b >= 0) & (b <= 360)
+        r = np.radians(np.where(ok, b, 0.0))
+        return np.where(ok, -a * np.sin(r), np.nan), np.where(ok, -a * np.cos(r), np.nan)
     return a, b
 
 def pairs(outdir, day, fardir=None, valids=None):
@@ -222,7 +226,7 @@ def read_pairs(path):
     for r in rows[1:]:
         try:
             values = {k: (int(r[i]) / 10, int(r[i + 1]) / 10) for k, i in cols.items() if r[i] != '' and r[i + 1] != ''}
-            out.append((r[0], r[1], float(r[3]), float(r[4]), int(float(r[5])), float(r[6]),
+            out.append((r[0], r[1], float(r[3]), float(r[4]), int(round(float(r[5]))), float(r[6]),
                         int(float(r[7])) if r[7] != '' else None, values))
         except (ValueError, IndexError):
             continue
@@ -390,7 +394,10 @@ def write(outdir, valid, order, obs, columns):
                      + [f'{m}_{lead:03d}_{part}' for m, lead in keys for part in ('e', 'n')])
         for i, code in enumerate(order):
             kind, country, lat, lon, off, speed, direction = obs[code]
-            row = [code, kind, country, f'{lat:.3f}', f'{lon:.3f}', f'{off:.0f}', f'{speed:.1f}',
+            # Position to the metre and the offset to the second, as they were sampled with: at three decimals and
+            # whole minutes a platform on a grid line could not be sampled again to the same value (review, D).
+            # Files before 2027-01-02 have three decimals and whole minutes.
+            row = [code, kind, country, f'{lat:.5f}', f'{lon:.5f}', f'{off:.2f}', f'{speed:.1f}',
                    '' if direction is None else f'{direction:.0f}']
             for k in keys:
                 east, north = columns[k]
@@ -417,6 +424,9 @@ def selftest():
     assert noon[0][1] == 12 and noon[-1][1] == 192, noon            # the 12Z run itself is no forecast of 12Z
     rows_, cols_ = regular(721, 1440)(np.array([-90.0, 0.0, 90.0, 57.6]), np.array([-180.0, 0.0, 179.9, 11.9]))
     assert list(rows_) == [0, 360, 720, 590] and list(cols_) == [0, 720, 0, 768], (rows_, cols_)
+    bad = east_north(SD, np.array([-5.0, 10.0, 10.0, 10.0, 10.0]), np.array([0.0, 999.0, np.nan, 360.0, 0.0]))
+    assert np.isnan(bad[0][:3]).all() and np.isnan(bad[1][:3]).all(), bad       # no wind from a value that is none
+    assert abs(bad[0][3]) < 1e-9 and abs(bad[1][3] + 10) < 1e-9 and abs(bad[1][4] + 10) < 1e-9, bad   # 360 is north, as 0
     e, n = east_north(SD, np.array([10.0, 10.0]), np.array([270.0, 0.0]))      # from west blows east; from north, south
     assert abs(e[0] - 10) < 1e-6 and abs(n[0]) < 1e-6 and abs(n[1] + 10) < 1e-6, (e, n)
     import tempfile
@@ -426,7 +436,7 @@ def selftest():
         lines = gzip.open(f'{d}/{rel}', 'rt').read().splitlines()
         assert rel == '2026/12/2026-12-27T06.csv.gz', rel
         assert lines[0].endswith('ifs_018_e,ifs_018_n,gfs_006_e,gfs_006_n'), lines[0]
-        assert lines[1] == 'A,MOORED BUOYS,X,57.500,11.500,10,9.0,280,-13,20,30,', lines[1]
+        assert lines[1] == 'A,MOORED BUOYS,X,57.50000,11.50000,10.00,9.0,280,-13,20,30,', lines[1]
         # What the app reads: the latest file's platforms, a ship without a name, a drifter left out, the week
         # behind a fixed platform only with eight pairs or more.
         t0 = datetime(2026, 12, 20, 0, tzinfo=timezone.utc)
